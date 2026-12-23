@@ -99,6 +99,7 @@ SW_MINIMIZE = 6
 SW_SHOWMINNOACTIVE = 7
 SW_SHOWNA = 8
 SW_RESTORE = 9
+SW_MAXIMIZE = 3
 SW_FORCEMINIMIZE = 11
 
 HWND_TOPMOST = -1
@@ -581,6 +582,31 @@ user32.keybd_event.argtypes = [
 
 ASFW_ANY = 0xFFFFFFFF
 KEYEVENTF_KEYUP = 0x0002
+VK_MASK = 0xE8  # unassigned, so no app reacts to it
+
+user32.IsHungAppWindow.argtypes = [wintypes.HWND]
+user32.IsHungAppWindow.restype = wintypes.BOOL
+
+
+def mask_modifier_release() -> None:
+    """Stop the coming Alt (or Win) release from counting as a lone tap.
+
+    The wheel swallows Tab, so the app in front sees Alt go down and up with
+    nothing in between, which is how its menu bar (or the Start menu) opens.
+    """
+    user32.keybd_event(VK_MASK, 0, 0, None)
+    user32.keybd_event(VK_MASK, 0, KEYEVENTF_KEYUP, None)
+
+
+def work_area_at(x: int, y: int) -> tuple[int, int, int, int]:
+    """The usable part (no taskbar) of the monitor holding a point."""
+    info = MONITORINFO()
+    info.cbSize = ctypes.sizeof(MONITORINFO)
+    monitor = user32.MonitorFromPoint(POINT(x, y), MONITOR_DEFAULTTONEAREST)
+    if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        return (0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1))
+    rect = info.rcWork
+    return (rect.left, rect.top, rect.right, rect.bottom)
 
 MAPVK_VK_TO_CHAR = 2
 user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]

@@ -31,6 +31,9 @@ def main() -> None:
         apps = apps[:count]
         for index, app in enumerate(apps):
             app.hwnd = index + 1
+            # Distinct apps, or the prewarm groups them into fewer slices than
+            # the open being timed and looks like it did nothing.
+            app.exe_path = f"C:\\demo\\app{index}.exe"
 
         overlay = Overlay(cfg)
         overlay._apps = apps

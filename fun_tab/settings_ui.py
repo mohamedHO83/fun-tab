@@ -128,6 +128,13 @@ SETTINGS: tuple[Setting, ...] = (
         hint="A small ring appears where the mouse was when the wheel opened.",
     ),
     Setting("search_enabled", "Type letters to filter the list", "check", "Aiming"),
+    Setting(
+        "launcher_enabled",
+        "Offer to start apps that are not open",
+        "check",
+        "Aiming",
+        hint="When no open window matches what you type, the wheel shows installed apps.",
+    ),
     Setting("digit_jump", "Press 1-9 to jump straight to a window", "check", "Aiming"),
     Setting("wrap_navigation", "Wrap around past the last window", "check", "Aiming"),
     # -- Windows ------------------------------------------------------------

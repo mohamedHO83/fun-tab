@@ -33,6 +33,7 @@ JUMP = "jump"
 FIRST = "first"
 LAST = "last"
 SAME_APP = "same_app"
+SNAP = "snap"  # Ctrl+arrow: switch to the window and place it
 PREPARE = "prepare"  # get the backdrop ready before the open lands
 
 
@@ -74,6 +75,9 @@ class AltTabHook:
         self._hold_mods: frozenset[str] = frozenset()
         self._held_mouse: int | None = None
         self._held_vk: int | None = None
+        self._hold_ctrl = False
+        # A dialog or menu of ours is up: its keys must reach it.
+        self.modal = False
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -149,10 +153,12 @@ class AltTabHook:
         self._hold_mods = frozenset()
         self._held_mouse = None
         self._held_vk = None
+        self._hold_ctrl = False
 
     def _arm_hold(self, hotkey: Hotkey) -> None:
         """Remember what must stay down until commit (classic hold-to-switch)."""
         self._clear_hold()
+        self._hold_ctrl = hotkey.ctrl
         if hotkey.kind == "mouse":
             self._hold_kind = "mouse"
             self._held_mouse = hotkey.code
@@ -259,6 +265,8 @@ class AltTabHook:
         button = int((info.mouseData >> 16) & 0xFFFF)
         opened = bool(self.is_open and self.is_open())
         hotkey = self.open_hotkey
+        if self.modal:
+            return False
 
         if wparam == w.WM_XBUTTONUP:
             if (
@@ -325,8 +333,14 @@ class AltTabHook:
 
     def _handle_keyboard(self, wparam: int, info: w.KBDLLHOOKSTRUCT) -> bool:
         vk = int(info.vkCode)
+        if vk == w.VK_MASK:
+            return False  # ours, and it only works if the app in front sees it
         is_down = wparam in (w.WM_KEYDOWN, w.WM_SYSKEYDOWN)
         is_up = wparam in (w.WM_KEYUP, w.WM_SYSKEYUP)
+        if self.modal:
+            if vk in (w.VK_LMENU, w.VK_RMENU, w.VK_MENU):
+                self._alt_down = is_down
+            return False
         opened = bool(self.is_open and self.is_open())
 
         if vk in (w.VK_LMENU, w.VK_RMENU, w.VK_MENU):
@@ -493,6 +507,11 @@ class AltTabHook:
             self._emit(CYCLE, -1 if self._shift_held() else 1)
             return True
 
+        # Not when Ctrl is part of the chord being held open: the arrows are
+        # plain navigation there.
+        if vk in _SNAP_KEYS and self._ctrl_held() and not self._hold_ctrl:
+            self._emit(SNAP, _SNAP_KEYS[vk])
+            return True
         if vk in (w.VK_LEFT, w.VK_UP):
             self._emit(CYCLE, -1)
             return True
@@ -556,6 +575,14 @@ class AltTabHook:
                 return True
 
         return True
+
+
+_SNAP_KEYS = {
+    w.VK_LEFT: "left",
+    w.VK_RIGHT: "right",
+    w.VK_UP: "max",
+    w.VK_DOWN: "centre",
+}
 
 
 def _mod_name_for_vk(vk: int) -> str | None:

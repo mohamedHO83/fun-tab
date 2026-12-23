@@ -134,6 +134,8 @@ class Config:
     # --- behaviour --------------------------------------------------------
     mru_order: bool = True
     search_enabled: bool = True
+    # A search no open window answers offers installed apps to start instead.
+    launcher_enabled: bool = True
     digit_jump: bool = True
     wrap_navigation: bool = True
     close_key_enabled: bool = True

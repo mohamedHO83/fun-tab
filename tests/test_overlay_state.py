@@ -869,3 +869,72 @@ def test_none_mode_keeps_the_backdrop_window_hidden():
     plated(o)
     assert o._present_backdrop(0, 0, 1920, 1080) is False
     assert o._backdrop_plate is None
+
+
+# -- search ranking and launching -------------------------------------------
+
+
+def closed(name: str) -> AppWindow:
+    return AppWindow(
+        hwnd=0, title=name, class_name="", pid=0, app_name=name,
+        launch=rf"C:\menu\{name}.lnk", running=False,
+    )
+
+
+def test_a_word_start_outranks_a_match_inside_a_word():
+    o = wheel(apps=[app(1, "sprint plan", "a.exe"), app(2, "Printer", "b.exe")])
+    o.type_query("print")
+    assert titles(o) == ["Printer", "sprint plan"]
+    assert o.selected_app().title == "Printer"
+
+
+def test_search_does_not_draw_matches_in_the_pinned_lane():
+    o = wheel(group_by_app=True, slots=[{"index": 0, "exe": "spotify.exe"}])
+    o._apps = o._present_apps()
+    assert o._counts()[1] == 1
+    o.type_query("chrome")
+    assert o._counts() == (2, 0)
+
+
+def test_a_search_no_window_answers_offers_apps():
+    o = wheel()
+    o.find_apps = lambda query: [closed("Blender")]
+    o.type_query("b")
+    o.type_query("l")
+    assert titles(o) == ["Blender"]
+    assert o.query_matched and o.selected_app().is_dead
+    assert not o.selected_app().is_pinned
+    o.clear_query()
+    assert titles(o) == titles(wheel())
+
+
+def test_an_open_window_is_never_displaced_by_an_app():
+    o = wheel()
+    o.find_apps = lambda query: pytest.fail("a window matched")
+    o.type_query("gmail")
+    assert titles(o) == ["Gmail"]
+
+
+def test_a_recycled_icon_id_cannot_show_another_logo():
+    """The cache is keyed by id(), so it has to keep the icon it names alive."""
+    import gc
+    import weakref
+
+    o = wheel()
+    one = app(9, "x")
+    ref = weakref.ref(one.icon)
+    o._icon_variant(one, 24, idle=True)
+    del one
+    gc.collect()
+    assert ref() is not None
+
+
+def test_middle_click_goes_through_the_real_close():
+    o = wheel()
+    closes = []
+    o.set_callbacks(lambda: None, lambda: None, on_close=lambda: closes.append(1))
+    from fun_tab import win32_types as w
+
+    o._make_wheel_proc()(0, w.WM_MBUTTONUP, 0, 0)
+    assert closes == [1]
+    assert len(o.apps) == len(APPS)

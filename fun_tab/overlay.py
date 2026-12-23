@@ -353,13 +353,18 @@ class Overlay:
         self._on_commit: Optional[Callable[[], None]] = None
         self._on_cancel: Optional[Callable[[], None]] = None
         self._on_context: Optional[Callable[[], None]] = None
+        self._on_close: Optional[Callable[[], None]] = None
+        # Turns a search no window answers into apps that could be started.
+        self.find_apps: Optional[Callable[[str], list[AppWindow]]] = None
         self.compat_active = False
 
         self._layers: Optional[WheelLayers] = None
         self._layer_cache: OrderedDict[tuple, WheelLayers] = OrderedDict()
         self._plate_cache: dict[tuple, Image.Image] = {}
-        self._icon_cache: dict[tuple, Image.Image] = {}
-        self._icon_variants: dict[tuple, Image.Image] = {}
+        # Keyed by id(icon), so each entry keeps that icon alive: Python reuses
+        # the id of a freed image, and the next app would get the wrong logo.
+        self._icon_cache: dict[tuple, tuple[Image.Image, Image.Image]] = {}
+        self._icon_variants: dict[tuple, tuple[Image.Image, Image.Image]] = {}
         self._wedge_cache: dict[tuple, Layer] = {}
         self._hub_cache: dict[tuple, Layer] = {}
         self._label_cache: dict[tuple, Layer] = {}
@@ -429,6 +434,15 @@ class Overlay:
     def query(self) -> str:
         return self._query
 
+    @property
+    def query_matched(self) -> bool:
+        return self._query_matched
+
+    @property
+    def monitor(self) -> tuple[int, int, int, int]:
+        """The screen the wheel is on, as (left, top, right, bottom)."""
+        return self._monitor
+
     def selected_app(self) -> Optional[AppWindow]:
         """What committing right now would act on.
 
@@ -453,10 +467,12 @@ class Overlay:
         on_commit: Callable[[], None],
         on_cancel: Callable[[], None],
         on_context: Optional[Callable[[], None]] = None,
+        on_close: Optional[Callable[[], None]] = None,
     ) -> None:
         self._on_commit = on_commit
         self._on_cancel = on_cancel
         self._on_context = on_context
+        self._on_close = on_close
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -554,7 +570,9 @@ class Overlay:
         if self._visible or not apps:
             return
         self._update_monitor()
-        saved = (self._apps, self._selected, self._lane_count, self._all_apps)
+        saved = (
+            self._apps, self._selected, self._lane_count, self._all_apps, self._layers
+        )
         self._all_apps = list(apps)
         self._selected = 0
         try:
@@ -572,10 +590,15 @@ class Overlay:
                 self._wedge(index)
                 self._build_hub(index)
                 self._build_label(index)
+            self._rebuild_layers()
+            for index in range(min(2, len(self._apps))):
+                self._frame_for(index)  # a single tap lands on one of these
         except Exception:
             pass
         finally:
-            self._apps, self._selected, self._lane_count, self._all_apps = saved
+            (
+                self._apps, self._selected, self._lane_count, self._all_apps, self._layers
+            ) = saved
 
     def _register(self, hinstance, class_name: str, wndproc) -> None:
         wc = w.WNDCLASSEXW()
@@ -658,7 +681,8 @@ class Overlay:
                     self._on_cancel()
                 return 0
             if msg == w.WM_MBUTTONUP:
-                self.request_close_selected()
+                if self._on_close:
+                    self._on_close()
                 return 0
             if msg == w.WM_MOUSEWHEEL:
                 delta = ctypes.c_short((wparam >> 16) & 0xFFFF).value
@@ -1292,24 +1316,30 @@ class Overlay:
         self._collapse_fan()  # typing is a different question from "which window"
         source = list(self._all_apps)
 
+        matches: list[AppWindow] = []
+        best: list[AppWindow] = []
         if text:
-            needle = text.lower()
-            matches = [
-                a
+            ranked = [
+                (tier, a)
                 for a in source
-                if a.matches_query(needle, title_privacy=self.cfg.title_privacy)
+                if (tier := a.query_tier(text, title_privacy=self.cfg.title_privacy))
+                is not None
             ]
-        else:
-            matches = None
+            ranked.sort(key=lambda item: item[0])  # stable: recent first within a tier
+            matches = [a for _tier, a in ranked]
+            best = [a for tier, a in ranked if tier == ranked[0][0]]
+            if not matches and self.find_apps is not None and len(text.strip()) >= 2:
+                matches = self.find_apps(text)
 
         self._query_matched = bool(matches) or not text
         self._release_mouse()
         if matches:
             self._apps = matches
-            index = next(
-                (i for i, a in enumerate(self._apps) if a.hwnd == keep_hwnd), 0
+            self._lane_count = 0  # or the last matches would be drawn as pins
+            # Stay on the current window while it is as good a match as any.
+            self._selected = next(
+                (i for i, a in enumerate(best) if a.hwnd == keep_hwnd), 0
             )
-            self._selected = index
         elif not text:
             self._apps = self._present_apps()
             if self._apps:
@@ -2039,9 +2069,10 @@ class Overlay:
         key = (id(app.icon), size)
         cached = self._icon_cache.get(key)
         if cached is None:
-            cached = app.icon.resize((size, size), Image.Resampling.LANCZOS)
+            cached = (app.icon, app.icon.resize((size, size), Image.Resampling.LANCZOS))
             self._icon_cache[key] = cached
-        return cached
+            _trim(self._icon_cache, 256)
+        return cached[1]
 
     def _icon_size(self, ss: int) -> int:
         """The largest icon that still leaves margin inside its slice.
@@ -2288,7 +2319,7 @@ class Overlay:
         key = (id(app.icon), size, idle, app.minimized, app.is_dead)
         cached = self._icon_variants.get(key)
         if cached is not None:
-            return cached
+            return cached[1]
         icon = self._icon_at(app, size)
         if icon is None:
             return None
@@ -2300,7 +2331,8 @@ class Overlay:
             icon = _dim_image(icon, 0.55 if idle else 0.72)
         if idle:
             icon = _scale_alpha(icon, 0.82)
-        self._icon_variants[key] = icon
+        self._icon_variants[key] = (app.icon, icon)
+        _trim(self._icon_variants, 256)
         return icon
 
     def _layout_1x(self) -> RingLayout:

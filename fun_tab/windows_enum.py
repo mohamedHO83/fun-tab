@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 import shutil
 import threading
 from ctypes import wintypes
@@ -36,6 +37,9 @@ _icon_by_exe: dict[str, Optional[Image.Image]] = {}
 _appname_by_exe: dict[str, str] = {}
 _exe_by_pid: dict[int, str] = {}
 _aumid_by_hwnd: dict[int, str] = {}
+# The logo last written to disk for each pin: writing one costs tens of
+# milliseconds, and the lane is rebuilt twice for every open.
+_stocked: dict[str, Image.Image] = {}
 
 
 @dataclass
@@ -71,8 +75,8 @@ class AppWindow:
 
     @property
     def is_dead(self) -> bool:
-        """A pinned slot whose app is not running: selecting it launches."""
-        return self.slot >= 0 and not self.running
+        """Nothing open behind this slice: selecting it launches."""
+        return not self.hwnd and not self.running
 
     @property
     def exe_name(self) -> str:
@@ -113,13 +117,43 @@ class AppWindow:
         return self.display_name
 
     def matches_query(self, needle: str, *, title_privacy: str = "full") -> bool:
-        if not needle:
-            return True
-        if title_privacy == "app":
-            hay = f"{self.app_name} {self.exe_name}".lower()
+        return self.query_tier(needle, title_privacy=title_privacy) is not None
+
+    def query_tier(self, needle: str, *, title_privacy: str = "full") -> Optional[int]:
+        """How well this window answers a search; lower is better, None is no."""
+        # Without the extension, or "ex" would match every window there is.
+        fields = [self.app_name, os.path.splitext(self.exe_name)[0]]
+        if title_privacy != "app":
+            fields.insert(0, self.title)
+        return match_tier(needle, fields, self.app_name)
+
+
+_WORD = re.compile(r"[^\W_]+")
+
+
+def match_tier(query: str, fields: Iterable[str], name: str = "") -> Optional[int]:
+    """0: starts a word, 1: inside a word, 2: initials of ``name``, None: no match.
+
+    Every word of the query has to match something, in any order, and the worst
+    of them decides, so "git chrome" finds the GitHub tab in Chrome. Initials
+    are only taken from the app name: a long title has initials for anything.
+    """
+    hay = " ".join(fields).lower()
+    words = _WORD.findall(hay)
+    initials = "".join(word[0] for word in _WORD.findall(name.lower()))
+    worst = 0
+    for token in query.lower().split():
+        token = token.removesuffix(".exe") or token
+        if any(word.startswith(token) for word in words) or hay.startswith(token):
+            tier = 0
+        elif token in hay:
+            tier = 1
+        elif len(token) >= 2 and initials.startswith(token):
+            tier = 2
         else:
-            hay = self.search_text
-        return needle in hay
+            return None
+        worst = max(worst, tier)
+    return worst
 
 
 # ---------------------------------------------------------------------------
@@ -437,6 +471,7 @@ def stock_icon(name: str, icon: Optional[Image.Image]) -> None:
     with _icon_lock:
         _icon_by_exe[key] = icon
         _icon_by_exe[name] = icon
+        _stocked[key] = icon
 
 
 def load_stocked_icon(name: str) -> Optional[Image.Image]:
@@ -800,7 +835,7 @@ def assign_slots(
         claimed.update(live.peer_hwnds)
         launch = str(slot.get("launch") or "").strip() or launch_target(live)
         exe = str(slot.get("exe") or live.exe_name or "").strip()
-        if live.icon is not None and exe:
+        if live.icon is not None and exe and _stocked.get(_icon_key(exe)) is not live.icon:
             stock_icon(exe, live.icon)
         lane.append(replace(live, slot=position, launch=launch, running=True))
 
@@ -974,6 +1009,71 @@ def minimize_window(hwnd: int) -> bool:
     if window_is_elevated(hwnd):
         return False
     w.user32.ShowWindow(hwnd, w.SW_SHOWMINNOACTIVE)
+    return True
+
+
+def snap_rect(
+    work: tuple[int, int, int, int],
+    side: str,
+    size: tuple[int, int],
+    *,
+    resizable: bool = True,
+) -> tuple[int, int, int, int]:
+    """Where a window goes, as (x, y, width, height) of its visible frame.
+
+    ``left`` and ``right`` fill that half; ``centre`` keeps the window's own
+    size. A window that cannot be resized is centred in the space instead.
+    """
+    left, top, right, bottom = work
+    if side in ("left", "right"):
+        middle = left + (right - left) // 2
+        left, right = (left, middle) if side == "left" else (middle, right)
+        if resizable:
+            return (left, top, right - left, bottom - top)
+    width = min(size[0], right - left)
+    height = min(size[1], bottom - top)
+    return (left + (right - left - width) // 2, top + (bottom - top - height) // 2, width, height)
+
+
+def snap_window(hwnd: int, side: str, work: tuple[int, int, int, int]) -> bool:
+    """Put a window in the left/right half, the centre, or full size of ``work``."""
+    if not hwnd or not w.user32.IsWindow(hwnd) or w.user32.IsHungAppWindow(hwnd):
+        return False  # these calls wait on the window, and our thread runs the hook
+    if window_is_elevated(hwnd):
+        return False
+    if w.user32.IsIconic(hwnd) or w.user32.IsZoomed(hwnd):
+        w.user32.ShowWindow(hwnd, w.SW_RESTORE)
+
+    WS_THICKFRAME, WS_MAXIMIZEBOX = 0x00040000, 0x00010000
+    style = w.user32.GetWindowLongW(hwnd, -16)
+    # Twice: crossing to a monitor with another DPI makes the app resize itself
+    # in answer to the first move.
+    for _ in range(2):
+        rect = w.RECT()
+        if not w.user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return False
+        pad = _frame_inset(hwnd, rect)
+        size = (
+            rect.right - rect.left - pad[0] - pad[2],
+            rect.bottom - rect.top - pad[1] - pad[3],
+        )
+        x, y, width, height = snap_rect(
+            work,
+            "centre" if side == "max" else side,
+            size,
+            resizable=bool(style & WS_THICKFRAME),
+        )
+        w.user32.SetWindowPos(
+            hwnd,
+            None,
+            x - pad[0],
+            y - pad[1],
+            width + pad[0] + pad[2],
+            height + pad[1] + pad[3],
+            w.SWP_NOZORDER | w.SWP_NOACTIVATE,
+        )
+    if side == "max" and style & WS_MAXIMIZEBOX:
+        w.user32.ShowWindow(hwnd, w.SW_MAXIMIZE)
     return True
 
 

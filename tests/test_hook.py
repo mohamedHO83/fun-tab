@@ -538,3 +538,49 @@ def test_queue_is_bounded():
     for _ in range(500):
         kb.press(w.VK_TAB)
     assert len(kb.hook.drain()) == 64
+
+
+# -- snapping, dialogs, and the Alt mask ------------------------------------
+
+
+@pytest.mark.parametrize(
+    "vk, side",
+    [(w.VK_LEFT, "left"), (w.VK_RIGHT, "right"), (w.VK_UP, "max"), (w.VK_DOWN, "centre")],
+)
+def test_ctrl_arrow_places_the_window(vk, side):
+    kb = Keyboard(opened=True)
+    kb.ctrl = True
+    assert kb.press(vk) is True
+    assert kb.actions() == [(hook_mod.SNAP, side)]
+
+
+def test_ctrl_arrow_still_navigates_when_ctrl_holds_the_wheel_open():
+    kb = Keyboard(opened=True)
+    kb.hook._arm_hold(hook_mod.parse_hotkey("ctrl+shift+u"))
+    kb.ctrl = kb.shift = True
+    kb.press(w.VK_RIGHT)
+    assert kb.actions() == [(hook_mod.CYCLE, 1)]
+
+
+def test_a_dialog_gets_its_own_keys():
+    kb = Keyboard(opened=True)
+    kb.hook.modal = True
+    assert kb.press(w.VK_RETURN) is False
+    assert kb.press(w.VK_ESCAPE) is False
+    assert kb.actions() == []
+
+
+def test_alt_released_during_a_dialog_is_remembered():
+    kb = Keyboard(opened=True)
+    kb.press(w.VK_LMENU)
+    kb.hook.modal = True
+    kb.release(w.VK_LMENU)
+    assert kb.hook._alt_down is False
+    assert hook_mod.COMMIT not in kb.kinds()
+
+
+@pytest.mark.parametrize("opened", [True, False])
+def test_the_alt_mask_reaches_the_app_in_front(opened):
+    kb = Keyboard(opened=opened)
+    assert kb.press(w.VK_MASK) is False
+    assert kb.actions() == []

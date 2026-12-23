@@ -13,6 +13,7 @@ from . import win32_types as w
 from .config import Config, config_path
 from .privacy import CONSENT_TEXT, CONSENT_VERSION
 from .hook import AltTabHook
+from .launcher import AppIndex
 from .mru import ForegroundTracker
 from .overlay import Overlay
 from .windows_enum import (
@@ -24,6 +25,7 @@ from .windows_enum import (
     launch_target,
     minimize_window,
     present_windows,
+    snap_window,
     stock_icon,
 )
 
@@ -85,6 +87,8 @@ class FunTabApp:
         # Ctrl+Z while the wheel is open relaunches whichever app this was —
         # a one-deep memory, not a stack, overwritten by the next close.
         self._last_closed = None
+        self._app_index = AppIndex()
+        self._warm_at = 0.0  # when to refresh the render caches; 0 = not due
         # Set by a worker thread once a GitHub lookup confirms a newer release;
         # the message loop is what's allowed to touch the tray icon with it.
         self._ui_thread_id = 0
@@ -97,7 +101,10 @@ class FunTabApp:
     def start(self) -> None:
         self.overlay.create()
         self.overlay.set_callbacks(
-            on_commit=self.commit, on_cancel=self.cancel, on_context=self._slice_menu
+            on_commit=self.commit,
+            on_cancel=self.cancel,
+            on_context=self._slice_menu,
+            on_close=self._close_selected,
         )
 
         self.tracker.install(on_foreground=self._note_foreground)
@@ -112,6 +119,8 @@ class FunTabApp:
 
         self._prewarm()
         self._start_tray()
+        if self.cfg.search_enabled and self.cfg.launcher_enabled:
+            self._app_index.refresh()
         if self.cfg.check_for_updates:
             threading.Thread(target=self._check_for_update, daemon=True).start()
         self._message_loop()
@@ -126,10 +135,34 @@ class FunTabApp:
     def _prewarm(self) -> None:
         """Fill the icon, executable and render caches before the user needs them."""
         try:
-            apps = enumerate_windows(exclude_hwnds=self.overlay.own_hwnds())
-            self.overlay.prewarm_render(apps)
+            self.overlay.prewarm_render(self._enumerate())
         except Exception:
             pass
+
+    def _enumerate(self) -> list:
+        cfg = self.cfg
+        return enumerate_windows(
+            exclude_hwnds=self.overlay.own_hwnds(),
+            exclude_exes=cfg.exclude_exes,
+            exclude_titles=cfg.exclude_titles,
+            rank=self.tracker.rank if cfg.mru_order else None,
+            minimized_last=cfg.minimized_last,
+        )
+
+    def _keep_warm(self) -> None:
+        """Redraw the caches after a switch, while nobody is waiting for them.
+
+        Only once a change has settled, and never while Alt is down or a game
+        is in front: this shares a thread with the keyboard hook.
+        """
+        if not self._warm_at or time.perf_counter() < self._warm_at:
+            return
+        if self._alt_held() or not self.hook.installed or self.hook.compat_active:
+            return
+        self._warm_at = 0.0
+        self._prewarm()
+        if self.cfg.search_enabled and self.cfg.launcher_enabled:
+            self._app_index.refresh()  # here, so a scan never competes with an open
 
     def _check_for_update(self) -> None:
         """Off the UI thread: a GitHub lookup must never delay startup or the
@@ -250,6 +283,7 @@ class FunTabApp:
         self.hook.set_open_hotkey(self.cfg.open_hotkey)
         self.hook.set_same_app_hotkey(self.cfg.same_app_hotkey)
         self.hook.open_sticky = bool(self.cfg.open_sticky)
+        self.overlay.find_apps = self._find_apps if self.cfg.launcher_enabled else None
         self._refresh_compat()
 
     def _alt_held(self) -> bool:
@@ -395,13 +429,7 @@ class FunTabApp:
             if self.overlay.visible:
                 return
             cfg = self.cfg
-            apps = enumerate_windows(
-                exclude_hwnds=self.overlay.own_hwnds(),
-                exclude_exes=cfg.exclude_exes,
-                exclude_titles=cfg.exclude_titles,
-                rank=self.tracker.rank if cfg.mru_order else None,
-                minimized_last=cfg.minimized_last,
-            )
+            apps = self._enumerate()
             lane, mru = present_windows(
                 apps, group_by_app=cfg.group_by_app, slots=cfg.lane_slots()
             )
@@ -415,6 +443,7 @@ class FunTabApp:
             self.overlay.show(
                 apps, selected=selected, sticky=sticky, expand_fan=same_app
             )
+        w.mask_modifier_release()
         self._play_sound("open")
 
     @staticmethod
@@ -450,16 +479,24 @@ class FunTabApp:
             return 0 if mru_count else (here + 1) % len(shown)
         return (here + 1) % mru_count if mru_count > 1 else here
 
-    def commit(self) -> None:
+    def _find_apps(self, query: str) -> list:
+        return self._app_index.search(query, self.cfg.exclude_exes)
+
+    def commit(self, snap: str = "") -> None:
         with self._lock:
             if not self.overlay.visible:
                 return
             app = self.overlay.selected_app()
+            if app is not None and not app.hwnd and not self.overlay.query_matched:
+                app = None  # left over from an earlier search: do not start it
+            left, top, _right, _bottom = self.overlay.monitor
             self.overlay.hide()
         if app is None:
             return
         self._play_sound("commit")
         if app.hwnd:
+            if snap:
+                snap_window(app.hwnd, snap, w.work_area_at(left, top))
             activate_window(app.hwnd)
             self.tracker.note(app.hwnd)
             return
@@ -496,6 +533,7 @@ class FunTabApp:
         Driven by the real ``EVENT_SYSTEM_FOREGROUND`` rather than a timer, so
         the card is up for exactly as long as the start-up actually takes.
         """
+        self._warm_at = time.perf_counter() + 0.4
         if self.overlay.launching is None:
             return
         if time.perf_counter() - self._launch_at < 0.15:
@@ -541,6 +579,8 @@ class FunTabApp:
             self._play_sound("cycle")
         elif kind == hook_actions.COMMIT:
             self.commit()
+        elif kind == hook_actions.SNAP:
+            self.commit(snap=str(value))
         elif kind == hook_actions.CANCEL:
             self.cancel()
         elif kind == hook_actions.CLEAR:
@@ -572,6 +612,14 @@ class FunTabApp:
         elif kind == hook_actions.REOPEN_CLOSED:
             self._reopen_last_closed()
 
+    def _dialog(self, text: str, flags: int) -> int:
+        """A message box over the open wheel, which otherwise swallows its keys."""
+        self.hook.modal = True
+        try:
+            return w.message_box(text, flags=flags)
+        finally:
+            self.hook.modal = False
+
     def _close_selected(self) -> None:
         app = self.overlay.selected_app()
         if app is None or not app.hwnd:
@@ -583,7 +631,7 @@ class FunTabApp:
                 "Further closes this session will not ask again."
             )
             flags = w.MB_YESNO | w.MB_ICONQUESTION
-            if w.message_box(question, flags=flags) != w.IDYES:
+            if self._dialog(question, flags) != w.IDYES:
                 return
             self._close_confirmed_session = True
         hwnd = self.overlay.request_close_selected()
@@ -594,10 +642,10 @@ class FunTabApp:
                 # overwrites it, same as every other "last thing you did" memory.
                 self._last_closed = app
             else:
-                w.message_box(
+                self._dialog(
                     "That window belongs to an elevated app, so Fun Tab "
                     "cannot close it.",
-                    flags=w.MB_OK | w.MB_ICONWARNING,
+                    w.MB_OK | w.MB_ICONWARNING,
                 )
 
     def _reopen_last_closed(self) -> None:
@@ -674,6 +722,7 @@ class FunTabApp:
         hide_id, pin_id, close_id, min_id, dismiss_id = 1, 2, 3, 4, 5
         pin_label = "Unpin this app" if app.is_pinned else "Pin this app"
         self._menu_open = True
+        self.hook.modal = True
         try:
             w.user32.AppendMenuW(menu, w.MF_STRING, hide_id, "Hide this app")
             w.user32.AppendMenuW(menu, w.MF_STRING, pin_id, pin_label)
@@ -700,6 +749,7 @@ class FunTabApp:
         finally:
             w.user32.DestroyMenu(menu)
             self._menu_open = False
+            self.hook.modal = False
         if choice == hide_id:
             self._hide_selected_app()
         elif choice == pin_id:
@@ -805,6 +855,7 @@ class FunTabApp:
                     # catches an app that started without ever taking focus.
                     self.overlay.hide_launching()
                 self._refresh_compat()
+                self._keep_warm()
 
         self.hook.uninstall()
         self.tracker.uninstall()

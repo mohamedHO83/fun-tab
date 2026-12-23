@@ -757,3 +757,81 @@ def test_first_and_last_do_not_play_the_cycle_sound(monkeypatch):
     app._dispatch(Action(hook_actions.LAST))
 
     assert played == []
+
+
+# -- committing, snapping, staying warm --------------------------------------
+
+
+def _committing(monkeypatch, app_, *, matched=True):
+    import fun_tab.app as app_mod
+
+    app = FunTabApp()
+    log = []
+    o = app.overlay
+    o._visible = True
+    o._query_matched = matched
+    monkeypatch.setattr(o, "selected_app", lambda: app_)
+    monkeypatch.setattr(o, "hide", lambda: setattr(o, "_visible", False))
+    monkeypatch.setattr(app_mod, "activate_window", lambda h: log.append(("front", h)))
+    monkeypatch.setattr(app_mod, "snap_window", lambda h, s, work: log.append((s, h)))
+    monkeypatch.setattr(app, "_launch", lambda a: log.append(("start", a.title)))
+    return app, log
+
+
+def _slice(hwnd, title="x"):
+    from fun_tab.windows_enum import AppWindow
+
+    return AppWindow(hwnd=hwnd, title=title, class_name="", pid=0, running=bool(hwnd))
+
+
+def test_snapping_places_the_window_then_switches_to_it(monkeypatch):
+    app, log = _committing(monkeypatch, _slice(7))
+    app.commit(snap="left")
+    assert log == [("left", 7), ("front", 7)]
+
+
+def test_a_plain_commit_does_not_move_the_window(monkeypatch):
+    app, log = _committing(monkeypatch, _slice(7))
+    app.commit()
+    assert log == [("front", 7)]
+
+
+def test_a_failed_search_does_not_start_the_previous_result(monkeypatch):
+    app, log = _committing(monkeypatch, _slice(0, "Blender"), matched=False)
+    app.commit()
+    assert log == []
+    app, log = _committing(monkeypatch, _slice(0, "Blender"))
+    app.commit()
+    assert log == [("start", "Blender")]
+
+
+def test_a_dialog_always_gives_the_keyboard_back(monkeypatch):
+    app = FunTabApp()
+    seen = []
+    monkeypatch.setattr(w, "message_box", lambda *a, **k: seen.append(app.hook.modal) or 1)
+    app._dialog("?", 0)
+    assert seen == [True]
+    assert app.hook.modal is False
+
+
+def test_caches_are_warmed_once_and_only_when_idle(monkeypatch):
+    app = FunTabApp()
+    warmed = []
+    held = {"alt": True}
+    monkeypatch.setattr(app, "_prewarm", lambda: warmed.append(1))
+    monkeypatch.setattr(app, "_alt_held", lambda: held["alt"])
+    app.hook._kb_hook = 1
+    app._keep_warm()
+    assert warmed == [], "nothing changed"
+    app._warm_at = 1.0
+    app._keep_warm()
+    assert warmed == [], "Alt is down"
+    held["alt"] = False
+    app.hook.compat_active = True
+    app._keep_warm()
+    assert warmed == [], "a game is in front"
+    app.hook.compat_active = False
+    app._keep_warm()
+    app._keep_warm()
+    assert warmed == [1]
+    app.hook._kb_hook = None

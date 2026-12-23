@@ -353,3 +353,61 @@ def test_a_shortcut_pin_still_launches_the_lnk_itself(tmp_path, monkeypatch):
     assert slot is not None
     assert slot["launch"] == str(shortcut)
     assert slot["exe"] == "chrome.exe"
+
+
+# -- search tiers, stocked logos, snapping ----------------------------------
+
+
+def test_match_tiers():
+    from fun_tab.windows_enum import match_tier
+
+    fields = ["Pull requests - GitHub", "Visual Studio Code", "Code.exe"]
+    name = "Visual Studio Code"
+    assert match_tier("git", fields, name) == 0
+    assert match_tier("hub", fields, name) == 1
+    assert match_tier("vsc", fields, name) == 2
+    assert match_tier("code pull", fields, name) == 0, "any order"
+    assert match_tier("code zebra", fields, name) is None
+    assert match_tier("prg", fields, name) is None, "initials of a title do not count"
+    assert match_tier("  ", fields, name) == 0
+
+
+def test_a_running_pin_is_written_to_disk_once(monkeypatch, tmp_path):
+    from PIL import Image
+
+    from fun_tab import windows_enum as we
+
+    writes = []
+    monkeypatch.setattr("fun_tab.config.icon_dir", lambda: tmp_path)
+    monkeypatch.setattr(we, "_stocked", {})
+    real = we.stock_icon
+    monkeypatch.setattr(we, "stock_icon", lambda n, i: writes.append(n) or real(n, i))
+    window = we.AppWindow(
+        hwnd=1, title="t", class_name="", pid=1, exe_path=r"C:\a\once.exe",
+        icon=Image.new("RGBA", (8, 8), (1, 2, 3, 255)),
+    )
+    for _ in range(3):
+        we.assign_slots([window], [{"index": 0, "exe": "once.exe"}])
+    assert writes == ["once.exe"]
+    assert (tmp_path / "once.exe.png").is_file()
+
+
+def test_snap_rect():
+    from fun_tab.windows_enum import snap_rect
+
+    work = (1920, 0, 1920 + 1601, 1000)  # a second monitor, odd width
+    left = snap_rect(work, "left", (500, 400))
+    right = snap_rect(work, "right", (500, 400))
+    assert left == (1920, 0, 800, 1000)
+    assert right == (2720, 0, 801, 1000), "no gap and no overlap"
+    assert snap_rect(work, "centre", (601, 400)) == (2420, 300, 601, 400)
+    assert snap_rect(work, "centre", (9000, 9000)) == (1920, 0, 1601, 1000)
+    assert snap_rect(work, "left", (300, 200), resizable=False) == (2170, 400, 300, 200)
+
+
+def test_the_exe_extension_is_not_a_match():
+    from fun_tab.windows_enum import AppWindow
+
+    window = AppWindow(hwnd=1, title="Inbox", class_name="", pid=1, exe_path="C:/a/chrome.exe")
+    assert not window.matches_query("ex")
+    assert window.matches_query("chrome.exe"), "typing the whole name still works"

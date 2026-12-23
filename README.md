@@ -51,14 +51,17 @@ Everything below works while Alt is held. Release Alt to switch.
 | **Arrows** | Next / previous |
 | **Mouse wheel** | Next / previous |
 | **1**-**9**, **0** | Jump straight to that slice and switch immediately |
-| **Type any letters** | Filter the wheel by window title, app name or executable |
+| **Type any letters** | Filter by window title, app name or executable. Words match in any order, and initials work: `vsc` finds Visual Studio Code |
+| **Type an app that is not open** | Offers installed apps from the Start menu; switch to one to start it |
+| **Ctrl+Left / Ctrl+Right** | Switch to the window and fill that half of the screen the wheel is on |
+| **Ctrl+Up / Ctrl+Down** | Switch to the window and maximise it, or centre it, on that screen |
 | **Backspace** | Edit the filter |
 | **Home / End** | First / last window |
 | **`** | Step through the windows of the selected app, in the outer band |
 | **Enter**, **Space**, **left click** | Switch to the selection (a click anywhere counts) |
 | **Enter on a pinned app that isn't running** | Starts it |
 | **Right click a slice** | Hide this app, pin, close, or minimise |
-| **Delete**, **Ctrl+W**, **Ctrl+Q** | Close the selected window, keep the wheel open |
+| **Delete**, **Ctrl+W**, **Ctrl+Q**, **middle click** | Close the selected window, keep the wheel open |
 | **Ctrl+Z** | Reopen whichever app you just closed |
 | **Ctrl+M** | Minimise the selected window |
 | **Ctrl+H** | Hide this app from the wheel (saved in Settings) |
@@ -184,6 +187,7 @@ Everything still lives in `%APPDATA%\fun-tab\config.json`, written with defaults
 | `subring_enter`, `subring_exit` | `1.30`, `1.12` | Multiples of `outer_radius` at which the fan opens and closes. Different on purpose: one threshold chatters |
 | `subring_min_degrees` | `12` | Floor on a fan entry's width, so a crowded wheel still gives flickable targets |
 | `subring_new_window` | `true` | Offer "new window" as the last fan entry of a pinned app |
+| `launcher_enabled` | `true` | When no open window matches a search, offer Start menu apps to launch. Classic desktop shortcuts only; Store apps are not listed |
 | `search_enabled`, `digit_jump`, `close_key_enabled` | `true` | Turn off the typing, number and close bindings |
 | `close_confirm` | `true` | Ask before the first Delete/Ctrl+W close each session |
 | `wrap_navigation` | `true` | Cycling past the end wraps around |
@@ -218,7 +222,7 @@ Windows 11 often hides a new icon behind the **^** arrow next to the clock. Fun 
 - **About Fun Tab** - version number
 - **Quit Fun Tab**
 
-If the icon is missing, run Fun Tab again and choose **Yes** when it asks to quit.
+If the icon is missing, run Fun Tab again and choose **No** (close it and start nothing).
 
 ## Development
 
