@@ -417,7 +417,7 @@ class Overlay:
         self._label_cache: dict[tuple, Layer] = {}
         self._pip_cache: dict[tuple, Image.Image] = {}
         self._fan_cache: dict[tuple, Layer] = {}
-        self._fan_frames: dict[tuple, Image.Image] = {}
+        self._fan_frames: dict[tuple, tuple[Image.Image, Image.Image]] = {}
 
         self._shown_at = 0.0
         self._last_frame = 0.0
@@ -2161,8 +2161,11 @@ class Overlay:
         frame = self._compose(now)
         aim = self._aim_angle
         ox, oy = self._wheel_origin
-        key = self._frame_key()
-        settled = not force and self._sel_from < 0 and self._written_frame == key
+        # Finished frames are cached, so the same picture is the same object.
+        # Comparing which slice is selected instead missed the wheel's contents
+        # changing under it, as they do on every letter typed.
+        finished = frame
+        settled = not force and self._sel_from < 0 and self._written_frame is finished
 
         if settled and self._written_aim == aim:
             # Nothing in the bitmap changed, so the DIB already holds this frame.
@@ -2177,7 +2180,7 @@ class Overlay:
                 frame = frame.copy()
                 self._draw_needle(frame, aim)
             self._wheel.paint(frame, ox, oy + rise, opacity=opacity)
-            self._written_frame = key if self._sel_from < 0 else None
+            self._written_frame = finished if self._sel_from < 0 else None
             self._written_aim = aim
 
         if self._card_on and self.cfg.preview_enabled:
@@ -2301,12 +2304,12 @@ class Overlay:
         if fan is None:
             return frame
         key = self._frame_key()
-        cached = self._fan_frames.get(key)
-        if cached is not None:
+        under, cached = self._fan_frames.get(key, (None, None))
+        if cached is not None and under is frame:
             return cached
         out = frame.copy()
         out.alpha_composite(fan.img, fan.pos)
-        self._fan_frames[key] = out
+        self._fan_frames[key] = (frame, out)
         _trim(self._fan_frames, 8)
         return out
 
