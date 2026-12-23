@@ -199,7 +199,7 @@ def test_monitor_override_scale_uses_the_same_range_as_the_main_slider():
 def test_nothing_is_greyed_out_that_the_defaults_use():
     values = values_from(Config())
     stuck = {s.key for s in SETTINGS if ui.blocked(s.key, values)}
-    assert stuck == {"preview_position", "prefetch_previews"}, "Orbit replaces the picture"
+    assert stuck == {"capture_minimized", "preview_position", "prefetch_previews"}, "Orbit replaces the picture"
 
 
 @pytest.mark.parametrize(

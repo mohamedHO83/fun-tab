@@ -154,3 +154,19 @@ def test_a_stall_while_opening_does_not_leave_the_wheel_faded():
     assert overlay._animating()
     overlay._last_frame = 101.0
     assert not overlay._animating()
+
+
+def test_a_minimised_window_flies_out_fainter_unless_it_is_chosen(monkeypatch):
+    from fun_tab import orbit as orbit_module
+
+    flown = orbit_module.Orbit()
+    flown._host, flown.animate, flown._size = 1, False, (1920, 1080)
+    monkeypatch.setattr(flown, "_present", lambda flyer: None)
+    for slot, away in enumerate((False, True)):
+        flown._flyers[slot] = orbit_module._Flyer(
+            orbit_module.Item(slot, slot + 1, 0.0, 0, away), None, 1.6, (0, 0, 9, 9), 0.0
+        )
+    flown.tick(1.0, selected=-1)
+    assert flown._flyers[1].opacity < flown._flyers[0].opacity
+    flown.tick(2.0, selected=1)
+    assert flown._flyers[1].opacity == 255

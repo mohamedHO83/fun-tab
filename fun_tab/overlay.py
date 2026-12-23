@@ -1089,8 +1089,9 @@ class Overlay:
                     items.append(Item(1000 + len(items), peer, geom.mid, peer))
             if not app.hwnd or geom is None:
                 continue
-            if self.cfg.capture_minimized or not w.user32.IsIconic(app.hwnd):
-                items.append(Item(index, app.hwnd, geom.mid, app.z_index))
+            away = bool(w.user32.IsIconic(app.hwnd))
+            if self.cfg.orbit_minimized or not away:
+                items.append(Item(index, app.hwnd, geom.mid, app.z_index, away))
         return items
 
     def _orbit_clear(self) -> tuple[float, float, float, float]:

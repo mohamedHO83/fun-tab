@@ -7,13 +7,14 @@ sensitive apps unless the user deliberately opts back in.
 from __future__ import annotations
 
 # Bump when the first-run wording changes enough that users should re-read it.
-CONSENT_VERSION = 1
+CONSENT_VERSION = 2
 
 CONSENT_TEXT = (
     "Fun Tab replaces Alt+Tab on this PC.\n\n"
     "While it runs it will:\n"
     "• Watch keyboard and mouse shortcuts (it does not log what you type)\n"
-    "• Optionally show window previews (off by default for minimised windows)\n"
+    "• Show pictures of your windows, minimised ones too, while the wheel is open\n"
+    "  (you can turn this off in Settings)\n"
     "• Start with Windows only if you turn that on later\n\n"
     "Click OK to continue, or Cancel to quit."
 )

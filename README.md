@@ -186,7 +186,8 @@ Everything still lives in `%APPDATA%\fun-tab\config.json`, written with defaults
 | `preview_position` | `"top-left"` | `top`/`bottom` + `left`/`right`/`center` |
 | `preview_width`, `preview_height`, `preview_margin` | `400`, `225`, `48` | Card size and screen inset |
 | `prefetch_previews` | `false` | Capture other windows in the background too |
-| `capture_minimized` | `false` | Restore minimised windows off-screen to preview them |
+| `orbit_minimized` | `true` | Minimised windows fly out too, fainter, as they looked when they were minimised. Windows keeps that picture; an app stops drawing while it is minimised, so it cannot be live |
+| `capture_minimized` | `false` | With `orbit` off: restore minimised windows off-screen to photograph them |
 | `thumb_ttl` | `4.0` | Seconds before a captured preview is refreshed |
 | `aim_needle` | `true` | The needle in the hub showing which way you're aiming |
 | `aim_origin` | `true` | The ring marking the spot your aim is measured from |

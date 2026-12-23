@@ -26,6 +26,7 @@ FOLLOW_RATE = 13.0  # 1/s; how eagerly a window closes in on where it belongs
 LAND_SECONDS = 0.22
 SELECTED_SCALE = 1.16
 IDLE_OPACITY = 210
+AWAY_OPACITY = 135  # minimised: a still of how it last looked
 PLANNED_OPACITY = 235  # a window shown where a workspace would put it
 UNPLANNED_OPACITY = 70
 
@@ -84,6 +85,7 @@ class Item:
     hwnd: int
     angle: float  # radians, 0 = east, counter-clockwise
     z: int = 0
+    away: bool = False  # minimised
 
 
 def _overlaps(a: Rect, b: Rect, gap: float) -> bool:
@@ -399,7 +401,7 @@ class Orbit:
         for slot, flyer in self._flyers.items():
             chosen = slot == selected
             goal = _scaled(flyer.spot, SELECTED_SCALE, self._size) if chosen else flyer.spot
-            shade = 255 if chosen else IDLE_OPACITY
+            shade = 255 if chosen else AWAY_OPACITY if flyer.item.away else IDLE_OPACITY
             if self.plan:
                 goal = self.plan.get(flyer.item.hwnd, flyer.spot)
                 shade = PLANNED_OPACITY if flyer.item.hwnd in self.plan else UNPLANNED_OPACITY

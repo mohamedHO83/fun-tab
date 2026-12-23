@@ -143,6 +143,14 @@ SETTINGS: tuple[Setting, ...] = (
         section="Pictures",
     ),
     Setting(
+        "orbit_minimized",
+        "Minimised windows fly out too",
+        "check",
+        "Windows",
+        hint="As they looked when you minimised them, and a little fainter.",
+        section="Pictures",
+    ),
+    Setting(
         "preview_position",
         "Where the picture goes",
         "choice",
@@ -166,7 +174,7 @@ SETTINGS: tuple[Setting, ...] = (
     ),
     Setting(
         "capture_minimized",
-        "Include minimised windows",
+        "Photograph minimised windows",
         "check",
         "Windows",
         hint="Off by default. When on, Fun Tab briefly restores the window off-screen to photograph it.",
@@ -516,6 +524,7 @@ def blocked(key: str, values: dict[str, Any]) -> str:
     if values.get("privacy_mode") and key in {
         "preview_enabled",
         "orbit",
+        "orbit_minimized",
         "preview_position",
         "prefetch_previews",
         "capture_minimized",
@@ -531,12 +540,20 @@ def blocked(key: str, values: dict[str, Any]) -> str:
         return "The desktop is left alone, so there is nothing to adjust."
     if key == "dim_blur" and backdrop == "dim":
         return "Only for a blurred desktop."
-    if key in {"orbit", "preview_position", "prefetch_previews", "capture_minimized"}:
+    if key in {
+        "orbit",
+        "orbit_minimized",
+        "preview_position",
+        "prefetch_previews",
+        "capture_minimized",
+    }:
         if not previews:
             return "Turn on pictures of your windows first."
     if key == "orbit" and backdrop == "none":
         return "Needs a blurred or darkened background."
-    if key in {"preview_position", "prefetch_previews"}:
+    if key == "orbit_minimized" and (backdrop == "none" or not values.get("orbit")):
+        return "Only when every window flies around the wheel."
+    if key in {"preview_position", "prefetch_previews", "capture_minimized"}:
         if values.get("orbit") and backdrop != "none":
             return "Not used while every window flies around the wheel."
     if key == "close_confirm" and not values.get("close_key_enabled"):

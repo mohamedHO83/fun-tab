@@ -107,13 +107,16 @@ class Config:
     preview_enabled: bool = True
     # Every open window, live, in a ring around the wheel. Replaces the card.
     orbit: bool = True
+    # Minimised windows too, as they last looked. Windows keeps that picture
+    # itself, so nothing is restored to get it.
+    orbit_minimized: bool = True
     preview_position: str = "top-left"  # top-left|top-right|bottom-left|bottom-right|bottom-center
     preview_width: int = 400
     preview_height: int = 225
     preview_margin: int = 48
     # Off by default: do not PrintWindow windows the user is not looking at.
     prefetch_previews: bool = False
-    # Off by default: never restore a minimised window off-screen to photograph it.
+    # For the card only. Off by default: never restore a minimised window off-screen to photograph it.
     capture_minimized: bool = False
     thumb_ttl: float = 4.0  # seconds a captured thumbnail is reused before refresh
 
