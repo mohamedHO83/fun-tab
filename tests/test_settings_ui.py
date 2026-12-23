@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import pytest
 
+import fun_tab.settings_ui as ui
+
 from fun_tab.config import Config
 from fun_tab.settings_ui import (
     CONFIG_KEYS,
@@ -126,31 +128,23 @@ def test_the_backdrop_controls_are_offered():
     assert {"backdrop", "dim_blur", "dim_veil"} <= keys
 
 
-def test_group_by_app_is_offered_on_the_windows_tab():
-    setting = {s.key: s for s in SETTINGS}["group_by_app"]
-    assert setting.kind == "check"
-    assert setting.group == "Windows"
+def test_group_by_app_is_offered_on_the_apps_page():
+    assert next(s for s in SETTINGS if s.key == "group_by_app").group == "Apps"
 
 
-def test_the_same_app_shortcut_is_offered_next_to_open():
-    keys = {s.key: s for s in SETTINGS}
-    assert keys["same_app_hotkey"].kind == "hotkey"
-    assert keys["same_app_hotkey"].group == "Windows"
-    assert keys["same_app_hotkey"].section == keys["open_hotkey"].section
+def test_the_shortcuts_are_offered_together():
+    keys = [s.key for s in SETTINGS if s.group == "Shortcuts"]
+    assert keys[:2] == ["open_hotkey", "same_app_hotkey"]
 
 
-def test_windows_controls_are_grouped_under_headings():
-    """The Windows tab used to be a single packed list; headings keep it scannable."""
-    windows = [s for s in SETTINGS if s.group == "Windows"]
-    assert all(s.section for s in windows)
-    assert len({s.section for s in windows}) >= 4
-    seen: list[str] = []
-    for setting in windows:
-        if not seen or seen[-1] != setting.section:
-            seen.append(setting.section)
-    assert seen == list(dict.fromkeys(s.section for s in windows)), (
-        "a heading must not come back later in the same tab"
-    )
+def test_long_pages_are_grouped_under_headings():
+    for group in GROUPS:
+        found = [s for s in SETTINGS if s.group == group]
+        if len(found) > 4:
+            assert all(s.section for s in found), group
+            sections = [s.section for s in found]
+            runs = [a for a, b in zip(sections, [None, *sections]) if a != b]
+            assert len(runs) == len(set(runs)), f"{group} repeats a heading"
 
 
 @pytest.mark.parametrize(
@@ -197,3 +191,74 @@ def test_unchecking_a_monitor_clears_its_override():
 def test_monitor_override_scale_uses_the_same_range_as_the_main_slider():
     scale_setting = next(s for s in SETTINGS if s.key == "scale")
     assert scale_setting.low <= 1.8 <= scale_setting.high
+
+
+# -- greyed-out controls, search and the key list ---------------------------
+
+
+def test_nothing_is_greyed_out_that_the_defaults_use():
+    values = values_from(Config())
+    stuck = {s.key for s in SETTINGS if ui.blocked(s.key, values)}
+    assert stuck == {"preview_position", "prefetch_previews"}, "Orbit replaces the picture"
+
+
+@pytest.mark.parametrize(
+    "change, key",
+    [
+        ({"backdrop": "none"}, "dim_veil"),
+        ({"backdrop": "none"}, "orbit"),
+        ({"backdrop": "dim"}, "dim_blur"),
+        ({"preview_enabled": False}, "orbit"),
+        ({"close_key_enabled": False}, "close_confirm"),
+        ({"search_enabled": False}, "launcher_enabled"),
+        ({"group_by_app": False}, "group_pips"),
+        ({"privacy_mode": True}, "preview_enabled"),
+    ],
+)
+def test_a_setting_without_effect_says_why(change, key):
+    assert not ui.blocked(key, values_from(Config()))
+    assert ui.blocked(key, {**values_from(Config()), **change})
+
+
+def test_a_setting_never_blocks_the_one_that_would_unblock_it():
+    for key in ("backdrop", "preview_enabled", "orbit", "privacy_mode", "search_enabled"):
+        for change in ({"backdrop": "none"}, {"orbit": True}, {"search_enabled": False}):
+            if key in change or key == "orbit":
+                continue
+            assert not ui.blocked(key, {**values_from(Config()), **change})
+
+
+def test_search_looks_at_hints_options_and_page_names():
+    def keys(text):
+        return {s.key for s in ui.search_settings(text)}
+
+    assert "accent" in keys("HIGHLIGHT")
+    assert "theme" in keys("match windows")
+    assert keys("shortcuts") >= {"open_hotkey", "autostart"}
+    assert keys("wallpaper") == {"orbit"}
+    assert not keys("") and not keys("zzz")
+
+
+def test_the_key_list_only_names_keys_that_work():
+    def meanings(**changes):
+        return [meaning for _keys, meaning in ui.cheatsheet(Config(**changes))]
+
+    assert "Filter, or start an app" in meanings()
+    assert "Filter the list" in meanings(launcher_enabled=False)
+    assert "Close a window" not in meanings(close_key_enabled=False)
+    assert len(meanings(search_enabled=False)) == len(meanings()) - 1
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
+@pytest.mark.parametrize("accent", ["#4d769d", "#f2b01e", "#101010", "#ffffff"])
+def test_text_is_readable_whatever_the_colours(theme, accent):
+    from fun_tab.config import Theme
+    from fun_tab.widgets import Palette, contrast
+
+    p = Palette.build(Theme.build(Config(theme=theme, accent=accent)))
+    for back in (p.page, p.side):
+        assert contrast(p.text, back) >= 7
+        assert contrast(p.dim, back) >= 4.4
+    assert contrast(p.on_accent, p.accent) >= 4.4
+    assert contrast(p.edge, p.page) >= 3, "a control has to be findable"
+    assert contrast(p.accent, p.page) >= 1.8, "on has to look different from off"

@@ -143,9 +143,11 @@ Take the absolute values with a pinch of salt - this laptop's clocks swing by 2-
 
 ## Settings
 
-Click the tray icon for a settings window. Everything in it is in plain language, and the panel on the right is **a preview of your own desktop** - the real screenshot, the real window list, put through the same blur the switcher uses - so you can drag the blur slider and watch what it does rather than guess. Save applies it: the running switcher notices the file changed and reloads on its own, no restart and no **Reload settings**.
+Click the tray icon for a settings window. Everything in it is in plain language, and the panel on the right is **a preview of your own desktop** - the real screenshot, the real window list, put through the same blur the switcher uses - so you can drag the blur slider and watch what it does rather than guess. **Save changes** applies it: the running switcher notices the file changed and reloads on its own, no restart and no **Reload settings**.
 
-**Monitors…** opens a small editor for anyone whose screens disagree about what "normal" looks like - a different wheel size or preview spot per monitor, remembered by device name. Unchecked monitors just keep using the settings on the main tabs.
+The window takes on your theme and highlight colour as you change them, and works from the keyboard throughout: **Tab** between controls, arrows and Space to change them, **Ctrl+F** to find a setting, **Ctrl+S** to save. A setting that has no effect right now is greyed out and says why.
+
+The **Screens** page is for anyone whose monitors disagree about what "normal" looks like - a different wheel size or preview spot per monitor, remembered by device name. The others keep using the main settings.
 
 ![Settings window](assets/settings-window.png)
 

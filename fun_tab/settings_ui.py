@@ -11,6 +11,7 @@ it and a `Config` are pure, so the mapping can be tested without a display.
 
 from __future__ import annotations
 
+import copy
 import ctypes
 import queue
 import sys
@@ -18,15 +19,15 @@ import threading
 from dataclasses import dataclass, replace
 from typing import Any
 
-from .config import Config, config_path
+from . import __version__, widgets
+from .config import Config, Theme, config_path
 
-PANEL_W = 560  # preview width at 100% scaling
-# Tall enough to sit beside the preview; the Windows tab scrolls rather than
-# packing every control into a wall of checkboxes.
-TAB_W = 540
-TAB_H = 488
+PANEL_W = 420  # preview width at 100% scaling, until the window is laid out
+SIDE_W = 204
+WINDOW_W, WINDOW_H = 1180, 740
 # The app finds an already-open window by title rather than starting a second.
 WINDOW_TITLE = "Fun Tab settings"
+APP_ID = "FunTab.Settings"  # what the taskbar groups the window by
 
 
 @dataclass(frozen=True)
@@ -45,42 +46,54 @@ class Setting:
     section: str = ""  # heading inside a tab; empty means no extra heading
 
 
-GROUPS = ("Look", "Background", "Aiming", "Windows", "Privacy")
+# Each page: its icon (a code both Windows icon fonts share) and what it is for.
+PAGES: dict[str, tuple[str, str]] = {
+    "Look": ("\ue790", "Colours and size of the wheel."),
+    "Background": ("\ue91b", "What sits behind the wheel while it is open."),
+    "Windows": ("\ue7c4", "How your open windows are shown and closed."),
+    "Apps": ("\ue71d", "Which apps get a slice, and where."),
+    "Aiming": ("\ue8b0", "Ways to pick a window."),
+    "Shortcuts": ("\ue765", "How the wheel opens, and when it stays out of the way."),
+    "Screens": ("\ue7f4", "Size and picture spot for each monitor."),
+    "Privacy": ("\ue72e", "What the wheel shows, and what leaves this PC."),
+}
+GROUPS = tuple(PAGES)
 
 SETTINGS: tuple[Setting, ...] = (
-    # -- Look ---------------------------------------------------------------
     Setting(
         "theme",
-        "Colours",
+        "Theme",
         "choice",
         "Look",
-        choices=(("auto", "Match Windows"), ("dark", "Always dark"), ("light", "Always light")),
+        choices=(("auto", "Match Windows"), ("dark", "Dark"), ("light", "Light")),
+        section="Colour",
     ),
-    Setting("accent", "Highlight colour", "accent", "Look"),
-    Setting("scale", "Wheel size", "slider", "Look", low=0.6, high=1.8, percent_of=1.0),
+    Setting("accent", "Highlight colour", "accent", "Look", section="Colour"),
+    Setting("scale", "Wheel size", "slider", "Look", low=0.6, high=1.8, percent_of=1.0, section="Size"),
     Setting(
-        "icon_scale", "Icon size", "slider", "Look", low=0.6, high=1.6, percent_of=1.0
+        "icon_scale", "Icon size", "slider", "Look", low=0.6, high=1.6, percent_of=1.0,
+        section="Size",
     ),
-    Setting("show_counter", "Show the position counter in the middle", "check", "Look"),
-    Setting("show_subtitle", "Show the app name under the title", "check", "Look"),
-    Setting("show_hints", "Show the keyboard hints at the bottom", "check", "Look"),
+    Setting("show_counter", "Show the position counter in the middle", "check", "Look", section="Details"),
+    Setting("show_subtitle", "Show the app name under the title", "check", "Look", section="Details"),
+    Setting("show_hints", "Show the keyboard hints at the bottom", "check", "Look", section="Details"),
     Setting(
         "sound_enabled",
         "Play sounds for opening, tabbing and switching",
         "check",
         "Look",
         hint="A soft click to open, a tick per Tab, a thunk when you switch. Off by default.",
+        section="Details",
     ),
-    # -- Background ---------------------------------------------------------
     Setting(
         "backdrop",
         "Behind the wheel",
         "choice",
         "Background",
         choices=(
-            ("blur", "Blur the desktop"),
-            ("dim", "Darken the desktop, no blur"),
-            ("none", "Leave the desktop alone"),
+            ("blur", "Blur"),
+            ("dim", "Darken"),
+            ("none", "Leave alone"),
         ),
     ),
     Setting(
@@ -113,129 +126,50 @@ SETTINGS: tuple[Setting, ...] = (
         hint="Higher quality is sharper but slightly slower to open.",
         invert=True,  # internally 1=max quality, 8=fastest; invert so right=better
     ),
-    # -- Aiming -------------------------------------------------------------
     Setting(
-        "aim_needle",
-        "Show the needle that points where you are aiming",
-        "check",
-        "Aiming",
-    ),
-    Setting(
-        "aim_origin",
-        "Mark the spot your aim is measured from",
-        "check",
-        "Aiming",
-        hint="A small ring appears where the mouse was when the wheel opened.",
-    ),
-    Setting("search_enabled", "Type letters to filter the list", "check", "Aiming"),
-    Setting(
-        "launcher_enabled",
-        "Offer to start apps that are not open",
-        "check",
-        "Aiming",
-        hint="When no open window matches what you type, the wheel shows installed apps.",
-    ),
-    Setting("digit_jump", "Press 1-9 to jump straight to a window", "check", "Aiming"),
-    Setting("wrap_navigation", "Wrap around past the last window", "check", "Aiming"),
-    # -- Windows ------------------------------------------------------------
-    Setting(
-        "open_hotkey",
-        "Open shortcut",
-        "hotkey",
-        "Windows",
-        hint="Click the button, then press a key chord or a mouse side-button (4 or 5).",
-        section="Opening",
-    ),
-    Setting(
-        "same_app_hotkey",
-        "Current-app shortcut",
-        "hotkey",
-        "Windows",
-        hint="Opens the wheel already fanned out on the app you are in (default Alt + `). "
-        "While the wheel is open, the same key steps through that app's windows.",
-        section="Opening",
-    ),
-    Setting(
-        "open_sticky",
-        "Keep the wheel open after releasing the shortcut",
+        "preview_enabled",
+        "Show pictures of your windows",
         "check",
         "Windows",
-        hint="Off = classic hold-to-switch: keep holding Alt / your modifiers / the mouse button, then release to switch.",
-        section="Opening",
+        section="Pictures",
     ),
     Setting(
-        "autostart",
-        "Start Fun Tab when Windows starts",
+        "orbit",
+        "Fly every window around the wheel, live",
         "check",
         "Windows",
-        section="Opening",
+        hint="Your wallpaper shows behind them, animated ones too. Needs a blurred or dimmed background.",
+        section="Pictures",
     ),
     Setting(
-        "game_compat",
-        "Game compatibility",
+        "preview_position",
+        "Where the picture goes",
         "choice",
         "Windows",
         choices=(
-            ("auto", "Automatic (when a game is in front)"),
-            ("always", "Always on"),
-            ("off", "Off"),
+            ("top-left", "Top left"),
+            ("top-right", "Top right"),
+            ("bottom-left", "Bottom left"),
+            ("bottom-right", "Bottom right"),
+            ("bottom-center", "Bottom middle"),
         ),
-        hint="When on, Windows keeps Alt+Tab. Use your open shortcut (or Ctrl+Alt+Tab) instead.",
-        section="Games",
+        section="Pictures",
     ),
     Setting(
-        "pause_in_games",
-        "Pause Fun Tab completely while a game is in front",
+        "prefetch_previews",
+        "Capture other windows in the background too",
         "check",
         "Windows",
-        hint="Safest for anti-cheat: removes the keyboard/mouse hooks until you leave the game.",
-        section="Games",
+        hint="Off by default. When on, Fun Tab photographs nearby windows before you select them.",
+        section="Pictures",
     ),
     Setting(
-        "mru_order",
-        "List the most recently used window first",
+        "capture_minimized",
+        "Include minimised windows",
         "check",
         "Windows",
-        section="The wheel",
-    ),
-    Setting(
-        "group_by_app",
-        "One slice per application",
-        "check",
-        "Windows",
-        hint="Many windows of the same app become one slice. Cycle them with the current-app shortcut.",
-        section="The wheel",
-    ),
-    Setting(
-        "group_pips",
-        "Show a dot per window on each slice",
-        "check",
-        "Windows",
-        hint="Tells you which slices hold several windows before you pick one.",
-        section="The wheel",
-    ),
-    Setting(
-        "subring",
-        "Reach past the ring to pick a single window",
-        "check",
-        "Aiming",
-        hint="Overshoot a slice and its windows fan out further out. Pull back for apps again.",
-    ),
-    Setting(
-        "pin_lane",
-        "Give pinned apps fixed places on the wheel",
-        "check",
-        "Windows",
-        hint="Pinned apps sit at the bottom at the same angle every time, open or not."
-        " Selecting a closed one starts it.",
-        section="The wheel",
-    ),
-    Setting(
-        "minimized_last",
-        "Push minimised windows to the end",
-        "check",
-        "Windows",
-        section="The wheel",
+        hint="Off by default. When on, Fun Tab briefly restores the window off-screen to photograph it.",
+        section="Pictures",
     ),
     Setting(
         "close_key_enabled",
@@ -252,51 +186,131 @@ SETTINGS: tuple[Setting, ...] = (
         section="Closing",
     ),
     Setting(
-        "preview_enabled",
-        "Show a picture of the selected window",
+        "mru_order",
+        "List the most recently used window first",
         "check",
-        "Windows",
-        section="Picture",
+        "Apps",
+        section="Slices",
     ),
     Setting(
-        "orbit",
-        "Fly every window around the wheel, live",
+        "group_by_app",
+        "One slice per application",
         "check",
-        "Windows",
-        hint="Your wallpaper shows behind them, animated ones too. Needs a blurred or dimmed background.",
-        section="Picture",
+        "Apps",
+        hint="Many windows of the same app become one slice. Cycle them with the current-app shortcut.",
+        section="Slices",
     ),
     Setting(
-        "preview_position",
-        "Where that picture goes",
+        "group_pips",
+        "Show a dot per window on each slice",
+        "check",
+        "Apps",
+        hint="Tells you which slices hold several windows before you pick one.",
+        section="Slices",
+    ),
+    Setting(
+        "minimized_last",
+        "Push minimised windows to the end",
+        "check",
+        "Apps",
+        section="Slices",
+    ),
+    Setting(
+        "pin_lane",
+        "Give pinned apps fixed places on the wheel",
+        "check",
+        "Apps",
+        hint="Pinned apps sit at the bottom at the same angle every time, open or not."
+        " Selecting a closed one starts it.",
+        section="Slices",
+    ),
+    Setting(
+        "aim_needle",
+        "Show the needle that points where you are aiming",
+        "check",
+        "Aiming",
+        section="With the mouse",
+    ),
+    Setting(
+        "aim_origin",
+        "Mark the spot your aim is measured from",
+        "check",
+        "Aiming",
+        hint="A small ring appears where the mouse was when the wheel opened.",
+        section="With the mouse",
+    ),
+    Setting(
+        "subring",
+        "Reach past the ring to pick a single window",
+        "check",
+        "Aiming",
+        hint="Overshoot a slice and its windows fan out further out. Pull back for apps again.",
+        section="With the mouse",
+    ),
+    Setting("search_enabled", "Type letters to filter the list", "check", "Aiming", section="With the keyboard"),
+    Setting(
+        "launcher_enabled",
+        "Offer to start apps that are not open",
+        "check",
+        "Aiming",
+        hint="When no open window matches what you type, the wheel shows installed apps.",
+        section="With the keyboard",
+    ),
+    Setting("digit_jump", "Press 1-9 to jump straight to a window", "check", "Aiming", section="With the keyboard"),
+    Setting("wrap_navigation", "Wrap around past the last window", "check", "Aiming", section="With the keyboard"),
+    Setting(
+        "open_hotkey",
+        "Open shortcut",
+        "hotkey",
+        "Shortcuts",
+        hint="Click the keys to change them. Side mouse buttons work too.",
+        section="Opening",
+    ),
+    Setting(
+        "same_app_hotkey",
+        "Current-app shortcut",
+        "hotkey",
+        "Shortcuts",
+        hint="Opens the wheel already fanned out on the app you are in (default Alt + `). "
+        "While the wheel is open, the same key steps through that app's windows.",
+        section="Opening",
+    ),
+    Setting(
+        "open_sticky",
+        "Keep the wheel open after releasing the shortcut",
+        "check",
+        "Shortcuts",
+        hint="Off = classic hold-to-switch: keep holding Alt / your modifiers / the mouse button, then release to switch.",
+        section="Opening",
+    ),
+    Setting(
+        "autostart",
+        "Start Fun Tab when Windows starts",
+        "check",
+        "Shortcuts",
+        section="Opening",
+    ),
+    Setting(
+        "game_compat",
+        "Game compatibility",
         "choice",
-        "Windows",
+        "Shortcuts",
         choices=(
-            ("top-left", "Top left"),
-            ("top-right", "Top right"),
-            ("bottom-left", "Bottom left"),
-            ("bottom-right", "Bottom right"),
-            ("bottom-center", "Bottom middle"),
+            ("auto", "When a game is in front"),
+            ("always", "Always on"),
+            ("off", "Off"),
         ),
-        section="Picture",
+        hint="When on, Windows keeps Alt+Tab. Use your open shortcut (or Ctrl+Alt+Tab) instead.",
+        section="Games",
     ),
     Setting(
-        "prefetch_previews",
-        "Capture other windows in the background too",
+        "pause_in_games",
+        "Pause Fun Tab completely while a game is in front",
         "check",
-        "Windows",
-        hint="Off by default. When on, Fun Tab photographs nearby windows before you select them.",
-        section="Picture",
+        "Shortcuts",
+        hint="Safest for anti-cheat: removes the keyboard/mouse hooks until you leave the game.",
+        section="Games",
     ),
-    Setting(
-        "capture_minimized",
-        "Include minimised windows in that picture",
-        "check",
-        "Windows",
-        hint="Off by default. When on, Fun Tab briefly restores the window off-screen to photograph it.",
-        section="Picture",
-    ),
-    # -- Privacy ------------------------------------------------------------
     Setting(
         "privacy_mode",
         "Privacy mode",
@@ -310,8 +324,8 @@ SETTINGS: tuple[Setting, ...] = (
         "choice",
         "Privacy",
         choices=(
-            ("full", "Show the full window title"),
-            ("app", "Show the application name only"),
+            ("full", "Window titles"),
+            ("app", "App names only"),
         ),
         hint="App-only hides document names, URLs and email subjects on the wheel.",
     ),
@@ -391,7 +405,7 @@ class PreviewPump:
 
     def __init__(self, scene, fit: tuple[int, int]) -> None:
         self._scene = scene
-        self._fit = fit
+        self.fit = fit
         self.out: queue.Queue = queue.Queue()
         self._want: Config | None = None
         self._lock = threading.Lock()
@@ -410,6 +424,7 @@ class PreviewPump:
         self._wake.set()
 
     def _run(self) -> None:
+        photographed = False
         while not self._stop:
             self._wake.wait()
             self._wake.clear()
@@ -418,100 +433,145 @@ class PreviewPump:
             if cfg is None:
                 continue
             try:
-                self.out.put(self._scene.render(cfg, fit=self._fit))
+                self.out.put(self._scene.render(cfg, fit=self.fit))
             except Exception:
                 pass  # a preview is never worth taking the window down for
+            if not photographed:
+                # Slow, so it comes after there is something to look at.
+                photographed = True
+                try:
+                    self._scene.load_orbit()
+                except Exception:
+                    continue
+                with self._lock:
+                    self._want = self._want or cfg
+                self._wake.set()
+
+
+def blocked(key: str, values: dict[str, Any]) -> str:
+    """Why a control has no effect right now, or "" when it does.
+
+    Shown in place of the control's hint, so a greyed-out setting always says
+    what to change to get it back.
+    """
+    backdrop = values.get("backdrop")
+    previews = bool(values.get("preview_enabled"))
+    if values.get("privacy_mode") and key in {
+        "preview_enabled",
+        "orbit",
+        "preview_position",
+        "prefetch_previews",
+        "capture_minimized",
+        "close_key_enabled",
+        "close_confirm",
+        "title_privacy",
+        "check_for_updates",
+        "dim_veil",
+    }:
+        return "Privacy mode decides this."
+    if key in {"dim_blur", "dim_veil", "dim_scale"} and backdrop == "none":
+        return "The desktop is left alone, so there is nothing to adjust."
+    if key == "dim_blur" and backdrop == "dim":
+        return "Only for a blurred desktop."
+    if key in {"orbit", "preview_position", "prefetch_previews", "capture_minimized"}:
+        if not previews:
+            return "Turn on pictures of your windows first."
+    if key == "orbit" and backdrop == "none":
+        return "Needs a blurred or darkened background."
+    if key in {"preview_position", "prefetch_previews"}:
+        if values.get("orbit") and backdrop != "none":
+            return "Not used while every window flies around the wheel."
+    if key == "close_confirm" and not values.get("close_key_enabled"):
+        return "Closing from the wheel is off."
+    if key == "launcher_enabled" and not values.get("search_enabled"):
+        return "Needs typing to filter the list."
+    if key == "group_pips" and not values.get("group_by_app"):
+        return "Every window already has its own slice."
+    return ""
+
+
+def search_settings(text: str) -> list[Setting]:
+    """Settings mentioning every word typed, wherever they live."""
+    words = text.lower().split()
+    if not words:
+        return []
+
+    def about(setting: Setting) -> str:
+        options = " ".join(label for _value, label in setting.choices)
+        return " ".join(
+            (setting.label, setting.hint, setting.group, setting.section, options)
+        ).lower()
+
+    return [s for s in SETTINGS if all(word in about(s) for word in words)]
+
+
+def cheatsheet(cfg: Config) -> list[tuple[str, str]]:
+    """What the keys do with these settings, for the panel by the preview."""
+    from .hotkey import parse_hotkey
+
+    rows = [(parse_hotkey(cfg.open_hotkey).label(), "Open the wheel")]
+    rows.append((parse_hotkey(cfg.same_app_hotkey).label(), "Windows of the app you are in"))
+    if cfg.search_enabled:
+        found = "Filter, or start an app" if cfg.launcher_enabled else "Filter the list"
+        rows.append(("A–Z", found))
+    if cfg.digit_jump:
+        rows.append(("1–9", "Jump to a slice"))
+    rows.append(("Ctrl + ← →", "Snap the window you pick"))
+    if cfg.close_key_enabled:
+        rows.append(("Del", "Close a window"))
+    return rows
 
 
 class SettingsWindow:
+    """Sidebar, one page of settings, and the wheel they describe."""
+
     def __init__(self, cfg: Config, scene, dpi: int = 96) -> None:
         import tkinter as tk
-        from tkinter import ttk
 
         self.tk = tk
-        self.ttk = ttk
         self.cfg = cfg
         self.saved = False
         self._image_ref = None
-        self._snapping = False
-        self._hotkey_buttons: dict = {}
+        self._scene = scene
         self._exclude_exes = list(cfg.exclude_exes)
         self._pinned_slots = [dict(slot) for slot in cfg.slots]
-        self._listboxes: dict = {}
+        self._overrides = copy.deepcopy(cfg.monitor_overrides)
 
         self.root = tk.Tk()
+        self.root.withdraw()  # shown once it is painted, not while it is built
         self.root.title(WINDOW_TITLE)
-        self.root.resizable(True, True)
         # DPI awareness is on for the screenshot to be at real pixels, which
         # means Tk will not scale itself and everything must be told to.
         self.ui = dpi / 96.0
         self.root.tk.call("tk", "scaling", dpi / 72.0)
         self._set_icon()
-        self._hint_wrap = self.px(TAB_W - 36)
-        self._style_labels()
 
         self.vars: dict[str, Any] = {}
-        self._labels: dict[str, Any] = {}
-        self._autostart = tk.BooleanVar(value=_autostart_enabled())
-
-        # Controls beside the preview rather than under it: stacked, the window
-        # is taller than a 1080p screen once the picture is big enough to read.
-        # Tabs scroll instead, so this column can stay beside the preview.
-        self.root.columnconfigure(0, weight=1)
-        self.root.rowconfigure(0, weight=1)
-        body = ttk.Frame(self.root, padding=self.px(16))
-        body.grid(row=0, column=0, sticky="nsew")
-        body.columnconfigure(0, weight=1)
-        body.rowconfigure(0, weight=1)
-
-        left = ttk.Frame(body)
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, self.px(16)))
-        left.columnconfigure(0, weight=1)
-        left.rowconfigure(0, weight=1)
-        right = ttk.Frame(body)
-        right.grid(row=0, column=1, sticky="n")
-
-        self.notebook = notebook = ttk.Notebook(left)
-        notebook.grid(row=0, column=0, sticky="nsew")
-        for group in GROUPS:
-            notebook.add(self._build_group(notebook, group), text=group)
-
-        buttons = ttk.Frame(left)
-        buttons.grid(row=1, column=0, sticky="ew", pady=(self.px(12), 0))
-        buttons.columnconfigure(1, weight=1)
-        left_buttons = ttk.Frame(buttons)
-        left_buttons.grid(row=0, column=0, sticky="w")
-        ttk.Button(left_buttons, text="Reset to defaults", command=self.on_reset).grid(
-            row=0, column=0
-        )
-        ttk.Button(
-            left_buttons, text="Monitors…", command=self.on_edit_monitors
-        ).grid(row=0, column=1, padx=(self.px(6), 0))
-        ttk.Button(buttons, text="Cancel", command=self.on_cancel).grid(
-            row=0, column=2, padx=(0, self.px(6))
-        )
-        save = ttk.Button(buttons, text="Save", command=self.on_save)
-        save.grid(row=0, column=3)
-        save.focus_set()
-
-        self.status = ttk.Label(left, text="", foreground="#1a7f37")
-        self.status.grid(row=2, column=0, sticky="w", pady=(self.px(8), 0))
-        self.root.minsize(self.px(TAB_W + PANEL_W + 64), self.px(TAB_H + 120))
-
-        self.preview = ttk.Label(right, anchor="center")
-        self.preview.grid(row=0, column=0)
-        ttk.Label(
-            right,
-            text="Your own desktop. Changes show here before you save.",
-            foreground="#666666",
-        ).grid(row=1, column=0, sticky="w", pady=(self.px(6), 0))
-
-        self.pump = PreviewPump(scene, (self.px(PANEL_W), self.px(int(PANEL_W * 9 / 16))))
-        self.root.protocol("WM_DELETE_WINDOW", self.on_cancel)
-        self.root.bind("<Escape>", lambda _e: self.on_cancel())
+        for setting in SETTINGS:
+            kind = {"check": tk.BooleanVar, "slider": tk.DoubleVar}.get(setting.kind, tk.StringVar)
+            self.vars[setting.key] = kind(self.root)
+        self._autostart = self.vars["autostart"]
+        self._autostart.set(_autostart_enabled())
+        self._autostart_was = bool(self._autostart.get())
+        self._query = tk.StringVar(self.root)
         self._load(cfg)
+
+        self.page_name = GROUPS[0]
+        self._frame = None
+        self._look: tuple = ()
+        self.pump = PreviewPump(scene, (self.px(PANEL_W), self.px(int(PANEL_W * 9 / 16))))
+        self._build()
+        self._place_window()
+
+        self.root.protocol("WM_DELETE_WINDOW", self.on_cancel)
+        self.root.bind("<Escape>", self._on_escape)
+        self.root.bind("<Control-s>", lambda _e: self.on_save())
+        self.root.bind("<Control-f>", lambda _e: self._search.focus_set())
+        self.root.bind("<MouseWheel>", self._on_wheel)
+        self.root.bind("<FocusIn>", self._on_focus, add="+")
+        self._query.trace_add("write", lambda *_a: self._on_search())
         self.pump.request(self.collect())
-        self._poll_id = self.root.after(60, self._poll_preview)
+        self._poll_id = self.root.after(40, self._poll_preview)
 
     # -- layout ------------------------------------------------------------
 
@@ -524,300 +584,365 @@ class SettingsWindow:
         icon = asset_path("fun-tab.ico")
         if icon.exists():
             try:
-                self.root.iconbitmap(str(icon))
+                self.root.iconbitmap(default=str(icon))  # dialogs too
             except Exception:
                 pass
 
-    def _style_labels(self) -> None:
-        ttk = self.ttk
-        style = ttk.Style(self.root)
-        style.configure("Hint.TLabel", foreground="#666666")
-        try:
-            import tkinter.font as tkfont
+    def _place_window(self) -> None:
+        """Centred, and never bigger than the screen has room for."""
+        room_w = self.root.winfo_screenwidth() - self.px(40)
+        room_h = self.root.winfo_screenheight() - self.px(110)
+        width, height = min(self.px(WINDOW_W), room_w), min(self.px(WINDOW_H), room_h)
+        x = (self.root.winfo_screenwidth() - width) // 2
+        y = max(0, (room_h - height) // 2 + self.px(16))
+        self.root.geometry(f"{width}x{height}+{x}+{y}")
+        self.root.minsize(min(self.px(980), room_w), min(self.px(560), room_h))
+        self.root.deiconify()
+        widgets.dark_title_bar(self.root, self.kit.palette)
 
-            heading = tkfont.nametofont("TkDefaultFont").copy()
-            heading.configure(weight="bold")
-            style.configure("Heading.TLabel", font=heading)
-        except Exception:
-            pass
-
-    def _scrollable_page(self, parent):
-        tk, ttk = self.tk, self.ttk
-        holder = ttk.Frame(parent)
-        holder.columnconfigure(0, weight=1)
-        holder.rowconfigure(0, weight=1)
-        bg = ttk.Style(self.root).lookup("TFrame", "background") or "SystemButtonFace"
-        canvas = tk.Canvas(
-            holder,
-            width=self.px(TAB_W),
-            height=self.px(TAB_H),
-            highlightthickness=0,
+    def _label(self, parent, text, size=13, colour=None, family="", **more):
+        kit = self.kit
+        return self.tk.Label(
+            parent,
+            text=text,
+            font=kit.font(size, family),
+            foreground=widgets.hex_of(colour or kit.palette.text),
+            background=parent["background"],
             borderwidth=0,
-            background=bg,
+            padx=0,
+            pady=0,
+            anchor="w",
+            justify="left",
+            **more,
         )
-        scrollbar = ttk.Scrollbar(holder, orient="vertical", command=canvas.yview)
-        inner = ttk.Frame(canvas, padding=(self.px(16), self.px(12), self.px(10), self.px(16)))
-        window_id = canvas.create_window((0, 0), window=inner, anchor="nw")
-        canvas.configure(yscrollcommand=scrollbar.set)
-        canvas.grid(row=0, column=0, sticky="nsew")
-        scrollbar.grid(row=0, column=1, sticky="ns")
-        scrollbar.grid_remove()
 
-        def sync(_event=None) -> None:
-            canvas.configure(scrollregion=canvas.bbox("all") or (0, 0, 0, 0))
-            bbox = canvas.bbox("all")
-            overflow = bool(bbox and bbox[3] > canvas.winfo_height() + 1)
-            if overflow:
-                scrollbar.grid()
+    def _build(self) -> None:
+        """Everything on screen, from the variables. Run again when the colours
+        change, which is simpler and safer than recolouring what is there."""
+        tk, px = self.tk, self.px
+        cfg = self.collect()
+        self._look = (cfg.theme, cfg.accent)
+        kit = self.kit = widgets.Kit(
+            self.root, self.ui, widgets.Palette.build(Theme.build(cfg))
+        )
+        p = kit.palette
+        page_hex, side_hex = widgets.hex_of(p.page), widgets.hex_of(p.side)
+        old, self._frame = self._frame, tk.Frame(self.root, background=page_hex)
+        self.root.configure(background=page_hex)
+        frame = self._frame
+        frame.place(relwidth=1, relheight=1)
+        frame.columnconfigure(1, weight=5, uniform="main")
+        frame.columnconfigure(2, weight=4, uniform="main")
+        frame.rowconfigure(0, weight=1)
+
+        # -- sidebar
+        side = tk.Frame(frame, background=side_hex, width=px(SIDE_W))
+        side.grid(row=0, column=0, rowspan=2, sticky="nsew")
+        side.grid_propagate(False)
+        side.columnconfigure(0, weight=1)
+        brand = tk.Frame(side, background=side_hex)
+        brand.grid(row=0, column=0, sticky="ew", padx=px(18), pady=(px(18), px(14)))
+        logo = self._logo(px(30))
+        if logo is not None:
+            tk.Label(brand, image=logo, background=side_hex, borderwidth=0).grid(
+                row=0, column=0, rowspan=2, padx=(0, px(10))
+            )
+        self._label(brand, "Fun Tab", 16, family=kit.display).grid(row=0, column=1, sticky="w")
+        self._label(brand, f"Version {__version__}", 11, p.dim).grid(row=1, column=1, sticky="w")
+
+        well = tk.Frame(side, background=widgets.hex_of(p.page), highlightthickness=1)
+        well.configure(
+            highlightbackground=widgets.hex_of(p.line), highlightcolor=widgets.hex_of(p.accent)
+        )
+        well.grid(row=1, column=0, sticky="ew", padx=px(12), pady=(0, px(12)))
+        well.columnconfigure(1, weight=1)
+        self._label(well, "\ue721", 12, p.dim, kit.icons).grid(row=0, column=0, padx=(px(9), px(6)))
+        self._search = tk.Entry(
+            well,
+            textvariable=self._query,
+            font=kit.font(13),
+            relief="flat",
+            borderwidth=0,
+            width=8,
+            background=page_hex,
+            foreground=widgets.hex_of(p.text),
+            insertbackground=widgets.hex_of(p.text),
+            selectbackground=widgets.hex_of(p.accent),
+            selectforeground=widgets.hex_of(p.on_accent),
+        )
+        self._search.grid(row=0, column=1, sticky="ew", pady=px(7), padx=(0, px(6)))
+        prompt = self._label(well, "Find a setting", 13, p.dim)
+        prompt.configure(cursor="xterm")
+        prompt.bind("<Button-1>", lambda _e: self._search.focus_set())
+
+        def show_prompt(_event=None) -> None:
+            if self._query.get() or self.root.focus_get() is self._search:
+                prompt.place_forget()
             else:
-                scrollbar.grid_remove()
-                canvas.yview_moveto(0)
+                prompt.place(in_=self._search, x=0, rely=0.5, anchor="w")
 
-        def stretch(event) -> None:
-            canvas.itemconfigure(window_id, width=max(event.width, 1))
-            sync()
+        self._search.bind("<FocusIn>", show_prompt)
+        self._search.bind("<FocusOut>", show_prompt)
+        show_prompt()
 
-        inner.bind("<Configure>", sync)
-        canvas.bind("<Configure>", stretch)
-
-        def on_wheel(event) -> None:
-            bbox = canvas.bbox("all")
-            if not bbox or bbox[3] <= canvas.winfo_height() + 1:
-                return
-            canvas.yview_scroll(int(-event.delta / 120), "units")
-            return "break"
-
-        def bind_tree(widget) -> None:
-            if widget.winfo_class() != "Listbox":
-                widget.bind("<MouseWheel>", on_wheel)
-            for child in widget.winfo_children():
-                bind_tree(child)
-
-        holder.after_idle(lambda: bind_tree(holder))
-        return holder, inner
-
-    def _build_section(self, frame, title: str, row: int) -> int:
-        pad_top = 0 if row == 0 else self.px(18)
-        self.ttk.Label(frame, text=title, style="Heading.TLabel").grid(
-            row=row, column=0, columnspan=3, sticky="w", pady=(pad_top, self.px(6))
-        )
-        return row + 1
-
-    def _build_group(self, parent, group: str):
-        holder, frame = self._scrollable_page(parent)
-        frame.columnconfigure(1, weight=1)
-        row = 0
-        section = ""
-        for setting in SETTINGS:
-            if setting.group != group:
-                continue
-            if setting.section and setting.section != section:
-                section = setting.section
-                row = self._build_section(frame, section, row)
-            row = self._build_control(frame, setting, row)
-        if group == "Windows":
-            row = self._build_pin_list(frame, row)
-        if group == "Privacy":
-            row = self._build_exe_list(
-                frame,
-                row,
-                attr="_exclude_exes",
-                title="Hidden apps",
-                hint="These never appear on the wheel. Password managers are always hidden.",
+        self._nav = {}
+        for row, name in enumerate(GROUPS, start=2):
+            item = widgets.NavItem(
+                kit, side, PAGES[name][0], name, px(SIDE_W - 20), lambda n=name: self.show_page(n)
             )
-        return holder
+            item.grid(row=row, column=0, padx=px(10), pady=px(1))
+            self._nav[name] = item
 
-    def _build_control(self, frame, setting: Setting, row: int) -> int:
-        tk, ttk = self.tk, self.ttk
-        bottom = self.px(2) if setting.hint else self.px(8)
-        pad = {"pady": (self.px(4), bottom)}
+        # -- the page of settings
+        middle = tk.Frame(frame, background=page_hex)
+        middle.grid(row=0, column=1, sticky="nsew", padx=(px(30), px(8)), pady=(px(24), 0))
+        middle.columnconfigure(0, weight=1)
+        middle.rowconfigure(2, weight=1)
+        self._title = self._label(middle, "", 25, family=kit.display)
+        self._title.grid(row=0, column=0, sticky="w")
+        self._about = self._label(middle, "", 13, p.dim)
+        self._about.grid(row=1, column=0, sticky="w", pady=(px(3), px(14)))
+        self._middle = middle
+        self._page = None
+        self._pages: dict[str, tuple] = {}  # built once each, then only shown
 
+        # -- the wheel, and what the keys do
+        right = tk.Frame(frame, background=page_hex)
+        right.grid(row=0, column=2, sticky="nsew", padx=(px(16), px(26)), pady=(px(28), 0))
+        right.columnconfigure(0, weight=1)
+        self.preview = tk.Label(right, background=page_hex, borderwidth=0)
+        self.preview.grid(row=0, column=0, sticky="new")
+        if self._image_ref is not None:
+            self.preview.configure(image=self._image_ref)
+        right.bind("<Configure>", self._fit_preview)
+        self._label(right, "Your desktop with these settings", 12, p.dim).grid(
+            row=1, column=0, sticky="w", pady=(px(8), px(22))
+        )
+        self._keys = tk.Frame(right, background=page_hex)
+        self._keys.grid(row=2, column=0, sticky="ew")
+        self._keys.columnconfigure(1, weight=1)
+        self._keys_shown: list = []
+
+        # -- footer
+        foot = tk.Frame(frame, background=page_hex)
+        foot.grid(row=1, column=1, columnspan=2, sticky="ew", padx=(px(30), px(26)), pady=px(16))
+        foot.columnconfigure(1, weight=1)
+        widgets.Button(kit, foot, "Reset to defaults", self.on_reset).grid(row=0, column=0)
+        self.status = self._label(foot, "", 13, p.dim)
+        self.status.grid(row=0, column=1, sticky="e", padx=px(16))
+        self._discard = widgets.Button(kit, foot, "Discard", self.on_discard)
+        self._discard.grid(row=0, column=2, padx=(0, px(8)))
+        self._save = widgets.Button(kit, foot, "Save changes", self.on_save, solid=True)
+        self._save.grid(row=0, column=3)
+
+        self._show_current_page()
+        self._refresh()
+        if old is not None:
+            # Under the new one until it has been drawn, so nothing flashes.
+            frame.lift()
+            self.root.update_idletasks()
+            old.destroy()
+            widgets.dark_title_bar(self.root, p)
+
+    def _logo(self, size: int):
+        from PIL import Image, ImageTk
+
+        from .paths import asset_path
+
+        try:
+            with Image.open(asset_path("fun-tab.ico")) as icon:
+                art = icon.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+        except (OSError, ValueError):
+            return None
+        self._logo_ref = ImageTk.PhotoImage(art, master=self.root)
+        return self._logo_ref
+
+    # -- pages -------------------------------------------------------------
+
+    def show_page(self, name: str) -> None:
+        self.page_name = name
+        if self._query.get():
+            self._query.set("")  # draws the page itself
+        else:
+            self._show_current_page()
+
+    def _show_current_page(self) -> None:
+        query = self._query.get().strip()
+        if self._page is not None:
+            self._page.outer.grid_forget()
+            if all(self._page is not page for page, _rows in self._pages.values()):
+                self._page.outer.destroy()  # search results, or a page now stale
+        for name, item in self._nav.items():
+            item.choose(name == self.page_name and not query)
+        kept = None if query else self._pages.get(self.page_name)
+        if kept is not None:
+            self._page, self._rows = kept
+            self._title.configure(text=self.page_name)
+            self._about.configure(text=PAGES[self.page_name][1])
+            self._page.outer.grid(row=2, column=0, sticky="nsew")
+            self._refresh_blocked()
+            return
+        self._page = widgets.Page(self.kit, self._middle)
+        self._rows: dict[str, dict] = {}
+        body = self._page.body
+        if query:
+            found = search_settings(query)
+            count = "1 setting" if len(found) == 1 else f"{len(found)} settings"
+            self._title.configure(text="Search")
+            self._about.configure(
+                text=f"{count} for “{query}”" if found else f"Nothing matches “{query}”."
+            )
+            self._build_rows(body, found, headings=lambda s: s.group)
+        else:
+            self._title.configure(text=self.page_name)
+            self._about.configure(text=PAGES[self.page_name][1])
+            self._build_rows(
+                body,
+                [s for s in SETTINGS if s.group == self.page_name],
+                headings=lambda s: s.section,
+            )
+            if self.page_name == "Apps":
+                self._build_pins(body)
+                self._build_hidden(body)
+            if self.page_name == "Screens":
+                self._build_screens(body)
+            self._pages[self.page_name] = (self._page, self._rows)
+        self._page.outer.grid(row=2, column=0, sticky="nsew")
+        self._refresh_blocked()
+
+    def _forget_pages(self) -> None:
+        """Lists and screens are drawn from plain data, so new data needs new pages."""
+        for page, _rows in self._pages.values():
+            if page is not self._page:
+                page.outer.destroy()
+        self._pages.clear()
+
+    def _heading(self, parent, text: str):
+        label = self._label(parent, text, 14, family=self.kit.strong)
+        first = not parent.grid_slaves()
+        label.grid(sticky="w", pady=(0 if first else self.px(24), self.px(2)))
+        return label
+
+    def _hint(self, parent, text: str):
+        label = self._label(parent, text, 12, self.kit.palette.dim)
+        label.grid(sticky="ew", pady=(self.px(2), self.px(8)))
+        label.bind("<Configure>", lambda e: label.configure(wraplength=max(80, e.width - 4)))
+        return label
+
+    def _build_rows(self, parent, settings, headings) -> None:
+        current = None
+        for setting in settings:
+            heading = headings(setting)
+            if heading and heading != current:
+                self._heading(parent, heading)
+            current = heading
+            self._build_row(parent, setting)
+
+    def _build_row(self, parent, setting: Setting) -> None:
+        tk, px, p = self.tk, self.px, self.kit.palette
+        page = widgets.hex_of(p.page)
+        row = tk.Frame(parent, background=page)
+        row.grid(sticky="ew")
+        row.columnconfigure(0, weight=1)
+        # Long choices get a line of their own; everything else sits opposite
+        # its label, where the eye can run down a column of controls.
+        wide = setting.kind == "choice" and setting.key != "preview_position"
+        name = self._label(row, setting.label, 13.5)
+        name.grid(row=0, column=0, sticky="ew", pady=(px(11), 0))
+        hint = self._label(row, "", 12, p.dim)
+
+        def wrap(event, label) -> None:
+            label.configure(wraplength=max(80, event.width - 4))
+
+        for label in (name, hint):
+            label.bind("<Configure>", lambda e, target=label: wrap(e, target))
+        control, readout = self._build_control(row, setting)
+        if wide:
+            control.grid(row=2, column=0, columnspan=2, sticky="w", pady=(px(8), 0))
+        else:
+            control.grid(row=0, column=1, rowspan=2, sticky="e", padx=(px(18), 0), pady=(px(6), 0))
+        rule = tk.Frame(row, height=1, background=widgets.hex_of(p.line))
+        rule.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(px(11), 0))
         if setting.kind == "check":
-            var = self._autostart if setting.key == "autostart" else tk.BooleanVar()
-            self.vars[setting.key] = var
-            ttk.Checkbutton(
-                frame, text=setting.label, variable=var, command=self.on_change
-            ).grid(row=row, column=0, columnspan=3, sticky="w", **pad)
+            for label in (name, hint):
+                label.configure(cursor="hand2")
+                label.bind("<Button-1>", control.flip)
+        self._rows[setting.key] = {
+            "setting": setting, "name": name, "hint": hint, "control": control, "readout": readout,
+        }
 
-        elif setting.kind == "choice":
-            var = tk.StringVar()
-            self.vars[setting.key] = var
-            ttk.Label(frame, text=setting.label).grid(row=row, column=0, sticky="w", **pad)
-            longest = max((len(label) for _value, label in setting.choices), default=18)
-            box = ttk.Combobox(
-                frame,
-                textvariable=var,
-                state="readonly",
-                width=min(42, max(18, longest + 1)),
-                values=[label for _value, label in setting.choices],
+    def _build_control(self, row, setting: Setting):
+        """The control for a setting, and the thing that spells out its value."""
+        kit, var = self.kit, self.vars[setting.key]
+        if setting.kind == "check":
+            return widgets.Toggle(kit, row, var, self.on_change), None
+        if setting.kind == "choice":
+            if setting.key == "preview_position":
+                return widgets.ScreenSpot(kit, row, var, setting.choices, self.on_change), None
+            labels = [label for _value, label in setting.choices]
+            return widgets.Segments(kit, row, var, labels, self.on_change), None
+        if setting.kind == "accent":
+            auto = Theme.build(replace(self.collect(), accent="system")).accent[:3]
+            return widgets.Swatches(kit, row, var, auto, self.on_change, self.on_pick_colour), None
+        if setting.kind == "hotkey":
+            caps = widgets.Keycaps(
+                kit, row, lambda: self._hotkey_label(setting), lambda: self.on_capture_hotkey(setting)
             )
-            box.grid(row=row, column=1, columnspan=2, sticky="w", padx=(self.px(8), 0), **pad)
-            box.bind("<<ComboboxSelected>>", lambda _e: self.on_change())
-
-        elif setting.kind == "slider":
-            var = tk.DoubleVar()
-            self.vars[setting.key] = var
-            ttk.Label(frame, text=setting.label).grid(row=row, column=0, sticky="w", **pad)
-            # Inverted sliders flip from_/to so dragging right means "better".
-            s_from = setting.high if setting.invert else setting.low
-            s_to   = setting.low  if setting.invert else setting.high
-            holder = ttk.Frame(frame)
-            holder.grid(row=row, column=1, columnspan=2, sticky="w", padx=(self.px(8), 0), **pad)
-            ttk.Scale(
-                holder,
-                from_=s_from,
-                to=s_to,
-                variable=var,
-                command=lambda _v, s=setting: self.on_slide(s),
-                length=self.px(220),
-            ).grid(row=0, column=0, sticky="w")
-            readout = ttk.Label(holder, text="", width=6)
-            readout.grid(row=0, column=1, sticky="w", padx=(self.px(8), 0))
-            self._labels[setting.key] = readout
-
-        elif setting.kind == "accent":
-            var = tk.StringVar()
-            self.vars[setting.key] = var
-            ttk.Label(frame, text=setting.label).grid(row=row, column=0, sticky="w", **pad)
-            holder = ttk.Frame(frame)
-            holder.grid(row=row, column=1, columnspan=2, sticky="w", padx=(self.px(8), 0), **pad)
-            ttk.Radiobutton(
-                holder,
-                text="Match Windows",
-                value="system",
-                variable=var,
-                command=self.on_change,
-            ).grid(row=0, column=0)
-            self._swatch = tk.Button(
-                holder, text="Pick a colour…", command=self.on_pick_colour, relief="groove"
-            )
-            self._swatch.grid(row=0, column=1, padx=(self.px(8), 0))
-
-        elif setting.kind == "hotkey":
-            from .hotkey import parse_hotkey
-
-            var = tk.StringVar()
-            self.vars[setting.key] = var
-            ttk.Label(frame, text=setting.label).grid(row=row, column=0, sticky="w", **pad)
-            holder = ttk.Frame(frame)
-            holder.grid(row=row, column=1, columnspan=2, sticky="w", padx=(self.px(8), 0), **pad)
-            button = tk.Button(
-                holder,
-                text=parse_hotkey(var.get() or getattr(Config(), setting.key)).label(),
-                width=28,
-                command=lambda s=setting: self.on_capture_hotkey(s),
-                relief="groove",
-            )
-            button.grid(row=0, column=0)
-            self._hotkey_buttons[setting.key] = button
-            ttk.Button(
-                holder, text="Reset", command=lambda s=setting: self.on_reset_hotkey(s)
-            ).grid(row=0, column=1, padx=(self.px(6), 0))
-
-        if setting.hint:
-            row += 1
-            indent = self.px(22) if setting.kind == "check" else 0
-            self.ttk.Label(
-                frame,
-                text=setting.hint,
-                style="Hint.TLabel",
-                wraplength=self._hint_wrap,
-                justify="left",
-            ).grid(
-                row=row,
-                column=0,
-                columnspan=3,
-                sticky="w",
-                padx=(indent, 0),
-                pady=(0, self.px(10)),
-            )
-        return row + 1
-
-    def _build_exe_list(self, frame, row: int, *, attr: str, title: str, hint: str) -> int:
-        ttk = self.ttk
-        row = self._build_section(frame, title, row)
-        box = self.tk.Listbox(frame, height=5, exportselection=False)
-        box.grid(row=row, column=0, columnspan=2, sticky="nsew", pady=self.px(2))
-        buttons = ttk.Frame(frame)
-        buttons.grid(row=row, column=2, sticky="n", padx=(self.px(8), 0))
-        ttk.Button(
-            buttons, text="Add…", command=lambda a=attr: self._add_exe(a)
-        ).grid(row=0, column=0, sticky="ew", pady=(0, self.px(6)))
-        ttk.Button(
-            buttons, text="Remove", command=lambda a=attr: self._remove_exe(a)
-        ).grid(row=1, column=0, sticky="ew")
-        self._listboxes[attr] = box
-        self._fill_exe_list(attr)
-        row += 1
-        ttk.Label(
-            frame,
-            text=hint,
-            style="Hint.TLabel",
-            wraplength=self._hint_wrap,
-            justify="left",
-        ).grid(row=row, column=0, columnspan=3, sticky="w", pady=(self.px(6), self.px(4)))
-        return row + 1
-
-    def _build_pin_list(self, frame, row: int) -> int:
-        ttk = self.ttk
-        row = self._build_section(frame, "Pinned apps", row)
-        box = self.tk.Listbox(frame, height=5, exportselection=False)
-        box.grid(row=row, column=0, columnspan=2, sticky="nsew", pady=self.px(2))
-        buttons = ttk.Frame(frame)
-        buttons.grid(row=row, column=2, sticky="n", padx=(self.px(8), 0))
-        ttk.Button(buttons, text="Browse…", command=self._add_pin).grid(
-            row=0, column=0, sticky="ew", pady=(0, self.px(6))
+            caps.follow(var)
+            return caps, None
+        holder = _Group(self.tk.Frame(row, background=row["background"]))
+        readout = self._label(holder.widget, "", 13, kit.palette.dim)
+        readout.configure(width=7, anchor="e")
+        slider = widgets.Slider(
+            kit, holder.widget, var, setting.low, setting.high, setting.step,
+            self.on_change, invert=setting.invert, width=170,
         )
-        ttk.Button(buttons, text="Remove", command=self._remove_pin).grid(
-            row=1, column=0, sticky="ew"
+        slider.grid(row=0, column=0)
+        readout.grid(row=0, column=1)
+        holder.controls.append(slider)
+        return holder, readout
+
+    def _hotkey_label(self, setting: Setting) -> str:
+        from .hotkey import parse_hotkey
+
+        text = str(self.vars[setting.key].get()) or getattr(Config(), setting.key)
+        return parse_hotkey(text).label()
+
+    # -- lists of apps -----------------------------------------------------
+
+    def _build_list(self, parent, names: list[str], remove, empty: str) -> None:
+        tk, px, p = self.tk, self.px, self.kit.palette
+        for index, name in enumerate(names):
+            row = tk.Frame(parent, background=parent["background"])
+            row.grid(sticky="ew")
+            row.columnconfigure(0, weight=1)
+            self._label(row, name, 13.5).grid(row=0, column=0, sticky="ew", pady=px(7))
+            widgets.Button(self.kit, row, "Remove", lambda i=index: remove(i)).grid(row=0, column=1)
+            tk.Frame(row, height=1, background=widgets.hex_of(p.line)).grid(
+                row=1, column=0, columnspan=2, sticky="ew", pady=(px(3), 0)
+            )
+        if not names:
+            self._label(parent, empty, 13, p.dim).grid(sticky="w", pady=px(8))
+
+    def _build_pins(self, parent) -> None:
+        self._heading(parent, "Pinned apps")
+        self._hint(
+            parent,
+            "Pick an .exe or a shortcut, so the wheel can start the app when it is closed.",
         )
-        self._listboxes["_pinned_slots"] = box
-        self._fill_pin_list()
-        row += 1
-        ttk.Label(
-            frame,
-            text="In slot order. Browse for an .exe or a shortcut (.lnk) so a closed "
-            "app can still be started from the wheel.",
-            style="Hint.TLabel",
-            wraplength=self._hint_wrap,
-            justify="left",
-        ).grid(row=row, column=0, columnspan=3, sticky="w", pady=(self.px(6), self.px(4)))
-        return row + 1
+        names = [self._pin_label(slot) for slot in self._pinned_slots]
+        self._build_list(parent, names, self._remove_pin, "Nothing pinned yet.")
+        widgets.Button(self.kit, parent, "Pin an app…", self._add_pin).grid(
+            sticky="w", pady=(self.px(10), 0)
+        )
 
-    def _exe_names(self, attr: str) -> list[str]:
-        return list(getattr(self, attr))
-
-    def _fill_exe_list(self, attr: str) -> None:
-        box = self._listboxes.get(attr)
-        if box is None:
-            return
-        box.delete(0, "end")
-        for name in self._exe_names(attr):
-            box.insert("end", name)
-
-    def _add_exe(self, attr: str) -> None:
-        from .config import _normalize_exe_names
-
-        picked = _pick_exe(self.root, self.ui)
-        if not picked:
-            return
-        names = _normalize_exe_names(self._exe_names(attr) + [picked])
-        setattr(self, attr, names)
-        self._fill_exe_list(attr)
-        self.on_change()
-
-    def _remove_exe(self, attr: str) -> None:
-        box = self._listboxes.get(attr)
-        if box is None:
-            return
-        selection = list(box.curselection())
-        if not selection:
-            return
-        names = self._exe_names(attr)
-        drop = {names[i] for i in selection if 0 <= i < len(names)}
-        setattr(self, attr, [name for name in names if name not in drop])
-        self._fill_exe_list(attr)
-        self.on_change()
+    def _build_hidden(self, parent) -> None:
+        self._heading(parent, "Hidden apps")
+        self._hint(parent, "These never appear on the wheel. Password managers are always hidden.")
+        self._build_list(parent, self._exclude_exes, self._remove_hidden, "Nothing hidden.")
+        widgets.Button(self.kit, parent, "Hide an app…", self._add_hidden).grid(
+            sticky="w", pady=(self.px(10), self.px(16))
+        )
 
     def _pin_label(self, slot: dict) -> str:
         label = str(slot.get("label") or "").strip()
@@ -826,13 +951,25 @@ class SettingsWindow:
             return f"{label}  ({exe})"
         return label or exe or "(pin)"
 
-    def _fill_pin_list(self) -> None:
-        box = self._listboxes.get("_pinned_slots")
-        if box is None:
-            return
-        box.delete(0, "end")
-        for slot in self._pinned_slots:
-            box.insert("end", self._pin_label(slot))
+    def _changed_list(self) -> None:
+        at = self._page.canvas.yview()[0]
+        self._forget_pages()
+        self._show_current_page()
+        self.root.update_idletasks()
+        self._page.canvas.yview_moveto(at)
+        self.on_change()
+
+    def _add_hidden(self) -> None:
+        from .config import _normalize_exe_names
+
+        picked = _pick_exe(self.root, self.kit)
+        if picked:
+            self._exclude_exes = _normalize_exe_names([*self._exclude_exes, picked])
+            self._changed_list()
+
+    def _remove_hidden(self, index: int) -> None:
+        del self._exclude_exes[index]
+        self._changed_list()
 
     def _add_pin(self) -> None:
         from tkinter import filedialog
@@ -854,132 +991,206 @@ class SettingsWindow:
             return
         slot = slot_from_path(picked)
         if not slot:
-            self.status.configure(
-                text="Pick an .exe or a shortcut (.lnk).",
-                foreground="#b3261e",
-            )
+            self._say("Pick an .exe or a shortcut (.lnk).", bad=True)
             return
         exe = str(slot.get("exe") or "").lower()
-        replaced = False
-        if exe:
-            for existing in self._pinned_slots:
-                if str(existing.get("exe") or "").lower() == exe:
-                    existing.update(slot)
-                    replaced = True
-                    break
-        if not replaced:
-            if len(self._pinned_slots) >= MAX_SLOTS:
-                self.status.configure(
-                    text=f"The wheel keeps at most {MAX_SLOTS} pinned apps.",
-                    foreground="#666666",
-                )
-                return
+        same = [s for s in self._pinned_slots if exe and str(s.get("exe") or "").lower() == exe]
+        if same:
+            same[0].update(slot)
+        elif len(self._pinned_slots) >= MAX_SLOTS:
+            self._say(f"The wheel keeps at most {MAX_SLOTS} pinned apps.", bad=True)
+            return
+        else:
             self._pinned_slots.append(slot)
-        for index, item in enumerate(self._pinned_slots):
-            item["index"] = index
-        self._fill_pin_list()
-        self.on_change()
+        self._number_pins()
+        self._changed_list()
 
-    def _remove_pin(self) -> None:
-        box = self._listboxes.get("_pinned_slots")
-        if box is None:
-            return
-        selection = list(box.curselection())
-        if not selection:
-            return
-        drop = set(selection)
-        self._pinned_slots = [
-            slot for i, slot in enumerate(self._pinned_slots) if i not in drop
-        ]
+    def _remove_pin(self, index: int) -> None:
+        del self._pinned_slots[index]
+        self._number_pins()
+        self._changed_list()
+
+    def _number_pins(self) -> None:
         for index, slot in enumerate(self._pinned_slots):
             slot["index"] = index
-        self._fill_pin_list()
-        self.on_change()
+
+    # -- one page per screen -----------------------------------------------
+
+    def _build_screens(self, parent) -> None:
+        from . import win32_types as w
+
+        tk, px, kit = self.tk, self.px, self.kit
+        try:
+            monitors = w.enumerate_monitors()
+        except Exception:
+            monitors = []
+        if not monitors:
+            self._label(parent, "No screens were found.", 13, kit.palette.dim).grid(sticky="w")
+            return
+        size = next(s for s in SETTINGS if s.key == "scale")
+        spot = next(s for s in SETTINGS if s.key == "preview_position")
+        current = self.collect()
+        for number, (device, (left, top, right, bottom)) in enumerate(monitors, start=1):
+            existing = self._overrides.get(device, {})
+            main = " · main" if (left, top) == (0, 0) else ""
+            enabled = tk.BooleanVar(self.root, bool(existing))
+            scale = tk.DoubleVar(self.root, float(existing.get("scale", current.scale)))
+            place = tk.StringVar(
+                self.root,
+                _label_for(spot, existing.get("preview_position", current.preview_position)),
+            )
+            self._heading(parent, f"Screen {number}")
+            self._hint(parent, f"{right - left} × {bottom - top}{main}")
+            box = tk.Frame(parent, background=parent["background"])
+            box.grid(sticky="ew")
+            box.columnconfigure(0, weight=1)
+            readout = self._label(box, "", 13, kit.palette.dim)
+            readout.configure(width=7, anchor="e")
+            rest: list = []
+
+            def apply(d=device, on=enabled, s=scale, at=place, out=readout, controls=rest) -> None:
+                out.configure(text=format_percent(size, float(s.get())))
+                for control in controls:
+                    control.set_enabled(bool(on.get()))
+                shadow = replace(self.cfg, monitor_overrides=copy.deepcopy(self._overrides))
+                entry = (d, bool(on.get()), float(s.get()), _value_for(spot, at.get()))
+                apply_monitor_overrides(shadow, [entry])
+                self._overrides = shadow.monitor_overrides
+                self.on_change()
+
+            def line(row: int, text: str, control, after=None) -> None:
+                self._label(box, text, 13.5).grid(row=row, column=0, sticky="w", pady=px(8))
+                control.grid(row=row, column=1, columnspan=1 if after else 2, sticky="e")
+                if after is not None:
+                    after.grid(row=row, column=2, sticky="e")
+
+            line(0, "Give this screen its own settings", widgets.Toggle(kit, box, enabled, apply))
+            slider = widgets.Slider(
+                kit, box, scale, size.low, size.high, size.step, apply, width=170
+            )
+            line(1, "Wheel size", slider, readout)
+            where = widgets.ScreenSpot(kit, box, place, spot.choices, apply)
+            line(2, "Where the picture goes", where)
+            rest += [slider, where]
+            for control in rest:
+                control.set_enabled(bool(existing))
+            readout.configure(text=format_percent(size, float(scale.get())))
 
     # -- values ------------------------------------------------------------
 
     def _load(self, cfg: Config) -> None:
         current = values_from(cfg)
         for setting in SETTINGS:
-            var = self.vars.get(setting.key)
-            if var is None or setting.key not in current:
-                continue
-            value = current[setting.key]
-            if setting.kind == "choice":
-                var.set(_label_for(setting, value))
-            else:
-                var.set(value)
-            if setting.kind == "slider":
-                self._labels[setting.key].configure(
-                    text=format_percent(setting, float(value))
+            if setting.key in current:
+                value = current[setting.key]
+                self.vars[setting.key].set(
+                    _label_for(setting, value) if setting.choices else value
                 )
-            if setting.kind == "hotkey":
-                self._refresh_hotkey_button(setting.key)
         self._exclude_exes = list(cfg.exclude_exes)
         self._pinned_slots = [dict(slot) for slot in cfg.slots]
-        self._fill_exe_list("_exclude_exes")
-        self._fill_pin_list()
-        self._refresh_swatch()
-
-    def _refresh_hotkey_button(self, key: str) -> None:
-        from .hotkey import parse_hotkey
-
-        button = getattr(self, "_hotkey_buttons", {}).get(key)
-        if button is None:
-            return
-        button.configure(
-            text=parse_hotkey(
-                str(self.vars[key].get()) or getattr(Config(), key)
-            ).label()
-        )
+        self._overrides = copy.deepcopy(cfg.monitor_overrides)
 
     def collect(self) -> Config:
         values: dict[str, Any] = {}
         for setting in SETTINGS:
-            var = self.vars.get(setting.key)
-            if var is None or setting.key not in CONFIG_KEYS:
-                continue
-            values[setting.key] = (
-                _value_for(setting, var.get()) if setting.kind == "choice" else var.get()
-            )
+            if setting.key in CONFIG_KEYS:
+                value = self.vars[setting.key].get()
+                values[setting.key] = _value_for(setting, value) if setting.choices else value
         cfg = config_with(self.cfg, values)
         cfg.exclude_exes = list(self._exclude_exes)
         cfg.slots = [dict(slot) for slot in self._pinned_slots]
+        cfg.monitor_overrides = copy.deepcopy(self._overrides)
         cfg.clamp()
         return cfg
 
-    def _refresh_swatch(self) -> None:
-        value = str(self.vars["accent"].get())
-        custom = value != "system"
-        self._swatch.configure(
-            background=value if custom else "SystemButtonFace",
-            text="Pick a colour…" if not custom else value.upper(),
-        )
+    @property
+    def dirty(self) -> bool:
+        """Whether saving now would change anything."""
+        if bool(self._autostart.get()) != self._autostart_was:
+            return True
+        before = replace(self.cfg)
+        before.clamp()
+        return self.collect() != before
+
+    # -- keeping the screen true -------------------------------------------
+
+    def _refresh(self) -> None:
+        cfg = self.collect()
+        dirty = self.dirty
+        self._save.set_enabled(dirty)
+        self._discard.set_enabled(dirty)
+        self._say("Unsaved changes" if dirty else "")
+        self._refresh_blocked()
+        rows = cheatsheet(cfg)
+        if rows != self._keys_shown:
+            self._keys_shown = rows
+            for child in self._keys.winfo_children():
+                child.destroy()
+            for row, (keys, meaning) in enumerate(rows):
+                self._label(self._keys, keys, 12.5, family=self.kit.strong).grid(
+                    row=row, column=0, sticky="w", pady=self.px(4), padx=(0, self.px(18))
+                )
+                self._label(self._keys, meaning, 12.5, self.kit.palette.dim).grid(
+                    row=row, column=1, sticky="w"
+                )
+
+    def _refresh_blocked(self) -> None:
+        values = values_from(self.collect())
+        p = self.kit.palette
+        for key, row in self._rows.items():
+            setting, reason = row["setting"], blocked(key, values)
+            row["control"].set_enabled(not reason)
+            row["name"].configure(foreground=widgets.hex_of(p.faint if reason else p.text))
+            text = reason or setting.hint
+            if key == "accent" and not text:
+                chosen = str(self.vars[key].get())
+                text = "Follows Windows" if chosen == "system" else chosen.upper()
+            if text:
+                row["hint"].configure(text=text)
+                row["hint"].grid(row=1, column=0, sticky="ew", pady=(self.px(2), 0))
+            else:
+                row["hint"].grid_forget()
+            if row["readout"] is not None:
+                row["readout"].configure(
+                    text=format_percent(setting, float(self.vars[key].get()))
+                )
+
+    def _say(self, text: str, *, bad: bool = False, good: bool = False) -> None:
+        p = self.kit.palette
+        colour = p.bad if bad else p.good if good else p.dim
+        self.status.configure(text=text, foreground=widgets.hex_of(colour))
 
     # -- events ------------------------------------------------------------
 
     def on_change(self) -> None:
-        self._refresh_swatch()
-        self.status.configure(text="", foreground="#1a7f37")
-        self.pump.request(self.collect())
+        cfg = self.collect()
+        if (cfg.theme, cfg.accent) != self._look:
+            at = self._page.canvas.yview()[0]
+            self._build()
+            self.root.update_idletasks()
+            self._page.canvas.yview_moveto(at)
+        else:
+            self._refresh()
+        self.pump.request(cfg)
 
-    def on_slide(self, setting: Setting) -> None:
-        if self._snapping:
-            return
-        var = self.vars[setting.key]
-        value = float(var.get())
-        if setting.step:
-            value = min(max(round(value / setting.step) * setting.step, setting.low), setting.high)
-            if abs(value - float(var.get())) > 1e-9:
-                # Writing the variable drives the widget's command again, and
-                # the guard is what stops that turning into a loop.
-                self._snapping = True
-                try:
-                    var.set(value)
-                finally:
-                    self._snapping = False
-        self._labels[setting.key].configure(text=format_percent(setting, value))
-        self.on_change()
+    def _on_search(self) -> None:
+        self._show_current_page()
+
+    def _on_escape(self, _event=None) -> None:
+        if self._query.get():
+            self._query.set("")
+        else:
+            self.on_cancel()
+
+    def _on_wheel(self, event) -> None:
+        # Dialogs of ours bubble up to here too, and have their own lists.
+        if event.widget.winfo_toplevel() is self.root:
+            self._page.wheel(event.delta)
+
+    def _on_focus(self, event) -> None:
+        page = self._page
+        if page is not None and str(event.widget).startswith(str(page.body)):
+            page.reveal(event.widget)
 
     def on_pick_colour(self) -> None:
         from tkinter import colorchooser
@@ -994,73 +1205,60 @@ class SettingsWindow:
             self.vars["accent"].set(str(chosen[1]))
             self.on_change()
 
-    def on_reset_hotkey(self, setting: Setting) -> None:
-        self.vars[setting.key].set(getattr(Config(), setting.key))
-        self._refresh_hotkey_button(setting.key)
-        self.on_change()
-
     def on_capture_hotkey(self, setting: Setting) -> None:
         """Listen for the next key chord or mouse side-button."""
         from . import win32_types as w
         from .hotkey import parse_hotkey
 
-        button = self._hotkey_buttons[setting.key]
-        button.configure(text="Press a shortcut…")
-        self.root.update_idletasks()
-
-        captured = _capture_hotkey(timeout_s=6.0)
+        caps = self._rows[setting.key]["control"]
+        if caps.waiting:
+            return
+        caps.waiting = True
+        caps.paint()
+        self._say("Hold Ctrl, Alt or Shift and press a key, or use a side mouse button. Esc cancels.")
+        self.root.update()
+        try:
+            captured = _capture_hotkey(timeout_s=6.0)
+        finally:
+            caps.waiting = False
+            caps.paint()
         if captured is None:
-            self._refresh_hotkey_button(setting.key)
-            self.status.configure(text="No shortcut captured.", foreground="#666666")
+            self._refresh()
+            self._say("No shortcut was pressed.")
             return
         if captured.kind == "key" and captured.code == w.VK_ESCAPE:
-            self._refresh_hotkey_button(setting.key)
+            self._refresh()
             return
-
-        text = captured.text()
-        self.vars[setting.key].set(text)
-        self._refresh_hotkey_button(setting.key)
+        self.vars[setting.key].set(captured.text())
         self.on_change()
-        self.status.configure(
-            text=f"{setting.label} set to {parse_hotkey(text).label()}",
-            foreground="#1a7f37",
-        )
+        self._say(f"{setting.label}: {parse_hotkey(captured.text()).label()}. Save to use it.")
 
     def on_reset(self) -> None:
         self._load(Config())
+        self._forget_pages()
+        self._show_current_page()
         self.on_change()
-        self.status.configure(text="Defaults restored — press Save to keep them.")
+        if self.dirty:
+            self._say("Defaults are back. Save to keep them.")
 
-    def on_edit_monitors(self) -> None:
-        from . import win32_types as w
-
-        try:
-            monitors = w.enumerate_monitors()
-        except Exception:
-            monitors = []
-        if not monitors:
-            self.status.configure(
-                text="Could not detect any monitors.", foreground="#b3261e"
-            )
-            return
-        if _edit_monitor_overrides(self.root, self.cfg, monitors, self.ui):
-            self.status.configure(
-                text="Monitor overrides updated — press Save to keep them.",
-                foreground="#1a7f37",
-            )
-            self.on_change()
+    def on_discard(self) -> None:
+        self._load(self.cfg)
+        self._autostart.set(self._autostart_was)
+        self._forget_pages()
+        self._show_current_page()
+        self.on_change()
 
     def on_save(self) -> None:
         cfg = self.collect()
         if not cfg.save():
-            self.status.configure(
-                text=f"Could not write {config_path()}", foreground="#b3261e"
-            )
+            self._say(f"Could not write {config_path()}", bad=True)
             return
         _set_autostart(bool(self._autostart.get()))
+        self._autostart_was = bool(self._autostart.get())
         self.cfg = cfg
         self.saved = True
-        self._stop_window()
+        self._refresh()
+        self._say("Saved. Fun Tab picks it up by itself.", good=True)
 
     def on_cancel(self) -> None:
         self._stop_window()
@@ -1077,6 +1275,13 @@ class SettingsWindow:
 
     # -- preview -----------------------------------------------------------
 
+    def _fit_preview(self, event) -> None:
+        width = max(self.px(240), event.width)
+        fit = (width, max(1, width * 9 // 16))
+        if fit != self.pump.fit:
+            self.pump.fit = fit
+            self.pump.request(self.collect())
+
     def _poll_preview(self) -> None:
         image = None
         try:
@@ -1087,17 +1292,39 @@ class SettingsWindow:
         if image is not None:
             self._show(image)
         if self.root.winfo_exists():
-            self._poll_id = self.root.after(60, self._poll_preview)
+            self._poll_id = self.root.after(40, self._poll_preview)
 
     def _show(self, image) -> None:
-        from PIL import ImageTk
+        from PIL import Image, ImageDraw, ImageTk
 
-        self._image_ref = ImageTk.PhotoImage(image.convert("RGB"))
+        # Rounded like everything else in the window.
+        mask = Image.new("L", (image.width * 2, image.height * 2), 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            (0, 0, mask.width - 1, mask.height - 1), self.px(10) * 2, fill=255
+        )
+        sheet = Image.new("RGB", image.size, self.kit.palette.page)
+        sheet.paste(image.convert("RGB"), (0, 0), mask.resize(image.size, Image.Resampling.LANCZOS))
+        self._image_ref = ImageTk.PhotoImage(sheet, master=self.root)
         self.preview.configure(image=self._image_ref)
 
     def run(self) -> bool:
         self.root.mainloop()
         return self.saved
+
+
+class _Group:
+    """Several controls that are placed and switched off as one."""
+
+    def __init__(self, frame) -> None:
+        self.widget = frame
+        self.controls: list = []
+
+    def grid(self, **options) -> None:
+        self.widget.grid(**options)
+
+    def set_enabled(self, enabled: bool) -> None:
+        for control in self.controls:
+            control.set_enabled(enabled)
 
 
 def _capture_hotkey(timeout_s: float = 6.0):
@@ -1216,186 +1443,89 @@ def apply_monitor_overrides(
             cfg.set_monitor_override(device, scale=None, preview_position=None)
 
 
-def _edit_monitor_overrides(
-    parent,
-    cfg: Config,
-    monitors: list[tuple[str, tuple[int, int, int, int]]],
-    ui: float = 1.0,
-) -> bool:
-    """A size and preview-spot per monitor, for anyone whose screens disagree
-    about what "normal" looks like. Writes straight into ``cfg`` — the
-    ordinary Save button is what persists it, same as everything else.
-
-    Returns whether anything was actually changed.
-    """
-    import tkinter as tk
-    from tkinter import ttk
-
-    scale_setting = next(s for s in SETTINGS if s.key == "scale")
-    position_setting = next(s for s in SETTINGS if s.key == "preview_position")
-    position_labels = [label for _value, label in position_setting.choices]
-
-    changed = [False]
-    dialog = tk.Toplevel(parent)
-    dialog.title("Per-monitor overrides")
-    dialog.transient(parent)
-    dialog.resizable(False, False)
-    pad = max(1, int(round(10 * ui)))
-
-    ttk.Label(
-        dialog,
-        text="Give a monitor its own size or preview spot. Unchecked monitors "
-        "keep using the settings on the main tabs.",
-        wraplength=max(1, int(round(380 * ui))),
-    ).grid(row=0, column=0, columnspan=4, sticky="w", padx=pad, pady=(pad, pad))
-
-    rows: list[tuple[str, tk.BooleanVar, tk.DoubleVar, tk.StringVar]] = []
-    row = 1
-    for device, (left, top, right, bottom) in monitors:
-        existing = cfg.monitor_overrides.get(device, {})
-        enabled_var = tk.BooleanVar(value=bool(existing))
-        scale_var = tk.DoubleVar(value=float(existing.get("scale", cfg.scale)))
-        position_var = tk.StringVar(
-            value=_label_for(
-                position_setting, existing.get("preview_position", cfg.preview_position)
-            )
-        )
-
-        ttk.Checkbutton(
-            dialog,
-            text=f"{device}  ({right - left}×{bottom - top})",
-            variable=enabled_var,
-        ).grid(row=row, column=0, columnspan=4, sticky="w", padx=pad, pady=(pad, 0))
-        row += 1
-
-        readout = ttk.Label(dialog, text=format_percent(scale_setting, scale_var.get()), width=5)
-
-        def on_slide(_value, var=scale_var, label=readout):
-            label.configure(text=format_percent(scale_setting, float(var.get())))
-
-        ttk.Label(dialog, text="Size").grid(row=row, column=0, sticky="w", padx=(pad * 2, 4))
-        ttk.Scale(
-            dialog,
-            from_=scale_setting.low,
-            to=scale_setting.high,
-            variable=scale_var,
-            command=on_slide,
-            length=int(round(140 * ui)),
-        ).grid(row=row, column=1, sticky="w")
-        readout.grid(row=row, column=1, sticky="e", padx=(0, pad))
-        ttk.Label(dialog, text="Preview").grid(row=row, column=2, sticky="w", padx=(pad, 4))
-        ttk.Combobox(
-            dialog,
-            textvariable=position_var,
-            state="readonly",
-            values=position_labels,
-            width=16,
-        ).grid(row=row, column=3, sticky="w")
-        row += 1
-
-        rows.append((device, enabled_var, scale_var, position_var))
-
-    def save() -> None:
-        entries = [
-            (
-                device,
-                bool(enabled_var.get()),
-                float(scale_var.get()),
-                _value_for(position_setting, position_var.get()),
-            )
-            for device, enabled_var, scale_var, position_var in rows
-        ]
-        apply_monitor_overrides(cfg, entries)
-        changed[0] = True
-        dialog.destroy()
-
-    def cancel() -> None:
-        dialog.destroy()
-
-    buttons = ttk.Frame(dialog)
-    buttons.grid(row=row, column=0, columnspan=4, sticky="e", padx=pad, pady=pad)
-    ttk.Button(buttons, text="Save", command=save).pack(side="right")
-    ttk.Button(buttons, text="Cancel", command=cancel).pack(side="right", padx=(0, pad))
-    dialog.bind("<Return>", lambda _e: save())
-    dialog.bind("<Escape>", lambda _e: cancel())
-    dialog.grab_set()
-    parent.wait_window(dialog)
-    return changed[0]
-
-
-def _pick_exe(parent, ui: float = 1.0) -> str:
+def _pick_exe(parent, kit) -> str:
     """Ask for an executable, offering the apps that are open right now."""
-    from tkinter import simpledialog
-
     from .config import _normalize_exe_names
     from .windows_enum import enumerate_windows
 
-    choices: list[tuple[str, str]] = []
-    seen: set[str] = set()
+    choices: dict[str, str] = {}
     try:
         for app in enumerate_windows():
             name = app.exe_name.lower()
-            if not name or name in seen:
-                continue
-            seen.add(name)
-            label = app.app_name or name
-            choices.append((name, f"{label}  ({name})"))
+            if name:
+                choices.setdefault(name, f"{app.app_name or name}  ({name})")
     except Exception:
-        choices = []
-    choices.sort(key=lambda item: item[1].lower())
+        choices = {}
+    names = sorted(choices, key=lambda name: choices[name].lower())
 
-    if choices:
-        import tkinter as tk
-        from tkinter import ttk
+    tk, px, p = kit.tk, kit.px, kit.palette
+    page, raised, ink = (widgets.hex_of(c) for c in (p.page, p.raised, p.text))
+    accent, on_accent = widgets.hex_of(p.accent), widgets.hex_of(p.on_accent)
+    result: list[str] = []
+    dialog = tk.Toplevel(parent, background=page, padx=px(20), pady=px(18))
+    dialog.withdraw()
+    dialog.title("Hide an app")
+    dialog.transient(parent)
+    dialog.resizable(False, False)
 
-        result: list[str] = []
-        dialog = tk.Toplevel(parent)
-        dialog.title("Hide or pin an app")
-        dialog.transient(parent)
-        dialog.resizable(False, False)
-        pad = max(1, int(round(10 * ui)))
-        ttk.Label(dialog, text="Open apps on this PC, or type an executable name.").pack(
-            anchor="w", padx=pad, pady=(pad, 4)
-        )
-        box = tk.Listbox(dialog, height=min(12, max(4, len(choices))), width=48)
-        box.pack(fill="both", expand=True, padx=pad)
-        for _name, label in choices:
-            box.insert("end", label)
-        typed = ttk.Entry(dialog, width=40)
-        typed.pack(fill="x", padx=pad, pady=pad)
-        typed.focus_set()
+    def label(text: str) -> None:
+        tk.Label(
+            dialog, text=text, font=kit.font(13), foreground=ink, background=page, anchor="w"
+        ).pack(fill="x", pady=(0, px(6)))
 
-        def accept(_event=None):
-            selection = box.curselection()
-            if selection:
-                result.append(choices[int(selection[0])][0])
-            else:
-                names = _normalize_exe_names([typed.get()])
-                if names:
-                    result.append(names[0])
-            dialog.destroy()
-
-        def cancel():
-            dialog.destroy()
-
-        buttons = ttk.Frame(dialog)
-        buttons.pack(fill="x", padx=pad, pady=(0, pad))
-        ttk.Button(buttons, text="OK", command=accept).pack(side="right")
-        ttk.Button(buttons, text="Cancel", command=cancel).pack(side="right", padx=(0, pad))
-        box.bind("<Double-Button-1>", accept)
-        dialog.bind("<Return>", accept)
-        dialog.bind("<Escape>", lambda _e: cancel())
-        dialog.grab_set()
-        parent.wait_window(dialog)
-        return result[0] if result else ""
-
-    entered = simpledialog.askstring(
-        "Executable",
-        "Executable name (for example chrome.exe):",
-        parent=parent,
+    look = dict(
+        font=kit.font(13),
+        background=raised,
+        foreground=ink,
+        selectbackground=accent,
+        selectforeground=on_accent,
+        relief="flat",
+        borderwidth=0,
+        highlightthickness=1,
+        highlightbackground=widgets.hex_of(p.line),
+        highlightcolor=accent,
     )
-    names = _normalize_exe_names([entered or ""])
-    return names[0] if names else ""
+    box = None
+    if names:
+        label("Apps that are open now")
+        box = tk.Listbox(
+            dialog, height=min(10, len(names)), width=46, activestyle="none",
+            exportselection=False, **look,
+        )
+        for name in names:
+            box.insert("end", "  " + choices[name])
+        box.pack(fill="x", pady=(0, px(14)))
+    label("Or type its file name, such as chrome.exe")
+    typed = tk.Entry(dialog, width=40, insertbackground=ink, **look)
+    typed.pack(fill="x", ipady=px(6), pady=(0, px(16)))
+
+    def accept(_event=None) -> None:
+        written = _normalize_exe_names([typed.get()])
+        chosen = box.curselection() if box is not None else ()
+        if written:
+            result.append(written[0])
+        elif chosen:
+            result.append(names[int(chosen[0])])
+        dialog.destroy()
+
+    row = tk.Frame(dialog, background=page)
+    row.pack(fill="x")
+    widgets.Button(kit, row, "Hide it", accept, solid=True).widget.pack(side="right")
+    widgets.Button(kit, row, "Cancel", dialog.destroy).widget.pack(side="right", padx=(0, px(8)))
+    if box is not None:
+        box.bind("<Double-Button-1>", accept)
+    typed.bind("<Return>", accept)
+    dialog.bind("<Escape>", lambda _e: dialog.destroy())
+    dialog.update_idletasks()
+    x = parent.winfo_rootx() + (parent.winfo_width() - dialog.winfo_reqwidth()) // 2
+    y = parent.winfo_rooty() + (parent.winfo_height() - dialog.winfo_reqheight()) // 3
+    dialog.geometry(f"+{max(0, x)}+{max(0, y)}")
+    dialog.deiconify()
+    widgets.dark_title_bar(dialog, p)
+    typed.focus_set()
+    dialog.grab_set()
+    parent.wait_window(dialog)
+    return result[0] if result else ""
 
 
 def _label_for(setting: Setting, value: Any) -> str:
@@ -1519,7 +1649,22 @@ def _save_screenshot(window: SettingsWindow, dest) -> int:
     return 0
 
 
+def _own_taskbar_button() -> None:
+    """Show Fun Tab's logo on the taskbar rather than Python's.
+
+    Without an identity of its own the window is grouped under whatever
+    program is running it, icon included. Has to happen before any window.
+    """
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            ctypes.c_wchar_p(APP_ID)
+        )
+    except Exception:
+        pass
+
+
 def main() -> int:
+    _own_taskbar_button()
     args = sys.argv[1:]
     flags = set(args)
     screenshot = None

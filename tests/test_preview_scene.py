@@ -179,3 +179,17 @@ def test_a_partial_blur_leaves_no_sharp_copy_of_the_text(scale):
     assert contrast(0.0) > 200
     assert contrast(0.9) < 3
     assert contrast(0.5) < 3
+
+
+def test_the_preview_flies_the_windows_when_orbit_does():
+    from fun_tab.preview import demo_scene
+
+    demo = demo_scene()
+    look = dict(theme="dark", dim_blur=0.3, aim_origin=False)
+    flying, card = demo.render(Config(**look)), demo.render(Config(orbit=False, **look))
+    corner = (0, 0, 200, 40)  # sky in one, the captured desktop in the other
+    assert changed_box(flying.crop(corner), card.crop(corner))
+    none = demo.render(Config(backdrop="none", **look))
+    assert not changed_box(
+        none.crop(corner), demo.render(Config(backdrop="none", orbit=False, **look)).crop(corner)
+    ), "Orbit needs a backdrop, so without one the preview must not show it"

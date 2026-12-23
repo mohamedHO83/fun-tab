@@ -71,6 +71,7 @@ def main() -> int:
             print("FAIL: the settings file did not change")
             return 1
         print(f"saved to {path}")
+        window.on_cancel()  # saving leaves it open
 
         # The running app should pick the file up with nobody asking it to,
         # which is the only signal the two processes share.
