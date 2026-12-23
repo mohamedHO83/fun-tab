@@ -22,10 +22,6 @@ CYCLE = "cycle"
 COMMIT = "commit"
 CANCEL = "cancel"
 CLOSE = "close"
-MINIMIZE = "minimize"
-HIDE = "hide"
-PIN = "pin"
-REOPEN_CLOSED = "reopen_closed"  # Ctrl+Z: relaunch whatever was just closed
 TYPE = "type"
 BACKSPACE = "backspace"
 CLEAR = "clear"
@@ -34,7 +30,6 @@ FIRST = "first"
 LAST = "last"
 SAME_APP = "same_app"
 ACTIONS = "actions"  # open or close the ring of things to do with a window
-SNAP = "snap"  # Ctrl+arrow: switch to the window and place it
 PREPARE = "prepare"  # get the backdrop ready before the open lands
 
 
@@ -76,7 +71,6 @@ class AltTabHook:
         self._hold_mods: frozenset[str] = frozenset()
         self._held_mouse: int | None = None
         self._held_vk: int | None = None
-        self._hold_ctrl = False
         # Ctrl and Shift pressed while the wheel is open. They are swallowed, so
         # that Alt+Shift does not change the keyboard layout, and Windows does
         # not count a swallowed key as held.
@@ -158,12 +152,10 @@ class AltTabHook:
         self._hold_mods = frozenset()
         self._held_mouse = None
         self._held_vk = None
-        self._hold_ctrl = False
 
     def _arm_hold(self, hotkey: Hotkey) -> None:
         """Remember what must stay down until commit (classic hold-to-switch)."""
         self._clear_hold()
-        self._hold_ctrl = hotkey.ctrl
         if hotkey.kind == "mouse":
             self._hold_kind = "mouse"
             self._held_mouse = hotkey.code
@@ -520,11 +512,6 @@ class AltTabHook:
             self._emit(CYCLE, -1 if self._shift_held() else 1)
             return True
 
-        # Not when Ctrl is part of the chord being held open: the arrows are
-        # plain navigation there.
-        if vk in _SNAP_KEYS and self._ctrl_held() and not self._hold_ctrl:
-            self._emit(SNAP, _SNAP_KEYS[vk])
-            return True
         if vk in (w.VK_LEFT, w.VK_UP):
             self._emit(CYCLE, -1)
             return True
@@ -539,9 +526,7 @@ class AltTabHook:
             self._emit(LAST)
             return True
 
-        if vk == w.VK_APPS or (
-            vk == w.VK_SPACE and self._ctrl_held() and not self._hold_ctrl
-        ):
+        if vk == w.VK_APPS:
             self._emit(ACTIONS)
             return True
 
@@ -561,25 +546,8 @@ class AltTabHook:
             self._emit(SAME_APP, -1 if self._shift_held() else 1)
             return True
 
-        if self.close_key_enabled:
-            close_combo = vk == w.VK_DELETE or (
-                self._ctrl_held() and vk in (0x57, 0x51)  # Ctrl+W / Ctrl+Q
-            )
-            if close_combo:
-                self._emit(CLOSE)
-                return True
-            if self._ctrl_held() and vk == 0x4D:  # Ctrl+M
-                self._emit(MINIMIZE)
-                return True
-            if self._ctrl_held() and vk == 0x5A:  # Ctrl+Z
-                self._emit(REOPEN_CLOSED)
-                return True
-
-        if self._ctrl_held() and vk == 0x48:  # Ctrl+H
-            self._emit(HIDE)
-            return True
-        if self._ctrl_held() and vk == 0x50:  # Ctrl+P
-            self._emit(PIN)
+        if self.close_key_enabled and vk == w.VK_DELETE:
+            self._emit(CLOSE)
             return True
 
         digit = _digit_for(vk)
@@ -598,13 +566,6 @@ class AltTabHook:
 
 _CTRLS = frozenset((w.VK_CONTROL, w.VK_LCONTROL, w.VK_RCONTROL))
 _SHIFTS = frozenset((w.VK_SHIFT, w.VK_LSHIFT, w.VK_RSHIFT))
-_SNAP_KEYS = {
-    w.VK_LEFT: "left",
-    w.VK_RIGHT: "right",
-    w.VK_UP: "max",
-    w.VK_DOWN: "centre",
-}
-
 
 def _mod_name_for_vk(vk: int) -> str | None:
     if vk in (w.VK_CONTROL, w.VK_LCONTROL, w.VK_RCONTROL):

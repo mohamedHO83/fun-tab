@@ -433,55 +433,10 @@ def test_delete_closes_the_selected_window():
     assert kb.kinds() == [hook_mod.CLOSE]
 
 
-@pytest.mark.parametrize("vk", [0x57, 0x51])  # Ctrl+W, Ctrl+Q
-def test_ctrl_w_and_ctrl_q_close(vk):
-    kb = Keyboard(opened=True)
-    kb.ctrl = True
-    kb.press(vk)
-    assert kb.kinds() == [hook_mod.CLOSE]
-
-
-def test_ctrl_m_minimizes():
-    kb = Keyboard(opened=True)
-    kb.ctrl = True
-    kb.press(0x4D)
-    assert kb.kinds() == [hook_mod.MINIMIZE]
-
-
-def test_ctrl_h_hides_the_selected_app():
-    kb = Keyboard(opened=True)
-    kb.ctrl = True
-    kb.press(0x48)
-    assert kb.kinds() == [hook_mod.HIDE]
-
-
-def test_ctrl_p_pins_the_selected_app():
-    kb = Keyboard(opened=True)
-    kb.ctrl = True
-    kb.press(0x50)
-    assert kb.kinds() == [hook_mod.PIN]
-
-
 def test_close_keys_can_be_disabled():
     kb = Keyboard(opened=True)
     kb.hook.close_key_enabled = False
     kb.press(w.VK_DELETE)
-    assert kb.kinds() == []
-
-
-def test_ctrl_z_reopens_whatever_was_just_closed():
-    kb = Keyboard(opened=True)
-    kb.ctrl = True
-    kb.press(0x5A)  # Ctrl+Z
-    assert kb.kinds() == [hook_mod.REOPEN_CLOSED]
-
-
-def test_ctrl_z_is_gated_by_close_key_enabled_too():
-    """It's the undo for Delete/Ctrl+W, so turning those off turns this off."""
-    kb = Keyboard(opened=True)
-    kb.hook.close_key_enabled = False
-    kb.ctrl = True
-    kb.press(0x5A)
     assert kb.kinds() == []
 
 
@@ -541,17 +496,6 @@ def test_queue_is_bounded():
 
 
 # -- snapping, dialogs, and the Alt mask ------------------------------------
-
-
-@pytest.mark.parametrize(
-    "vk, side",
-    [(w.VK_LEFT, "left"), (w.VK_RIGHT, "right"), (w.VK_UP, "max"), (w.VK_DOWN, "centre")],
-)
-def test_ctrl_arrow_places_the_window(vk, side):
-    kb = Keyboard(opened=True)
-    kb.ctrl = True
-    assert kb.press(vk) is True
-    assert kb.actions() == [(hook_mod.SNAP, side)]
 
 
 def test_ctrl_arrow_still_navigates_when_ctrl_holds_the_wheel_open():

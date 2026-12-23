@@ -1,4 +1,4 @@
-"""Ctrl and Shift pressed with the wheel open, one key event at a time.
+"""Shift and Ctrl pressed with the wheel open, one key event at a time.
 
 Windows is never asked to pretend here: a swallowed key does not count as held
 to it, which is exactly what these shortcuts used to trip over.
@@ -29,35 +29,12 @@ def key(hook, vk, down=True):
     return hook._handle_keyboard(w.WM_KEYDOWN if down else w.WM_KEYUP, info)
 
 
-@pytest.mark.parametrize("ctrl", [w.VK_LCONTROL, w.VK_RCONTROL])
-@pytest.mark.parametrize(
-    ("vk", "side"),
-    [(w.VK_LEFT, "left"), (w.VK_RIGHT, "right"), (w.VK_UP, "max"), (w.VK_DOWN, "centre")],
-)
-def test_ctrl_and_an_arrow_snap(hook, ctrl, vk, side):
-    key(hook, ctrl)
-    key(hook, vk)
-    assert hook.drain() == [h.Action(h.SNAP, side)]
-
-
-def test_an_arrow_is_plain_again_once_ctrl_is_up(hook):
+def test_ctrl_is_never_typed_and_has_no_shortcuts(hook):
+    """One hand is on Alt and Tab and the other on the mouse: it is all there."""
     key(hook, w.VK_LCONTROL)
-    key(hook, w.VK_LCONTROL, down=False)
-    key(hook, w.VK_RIGHT)
-    assert hook.drain() == [h.Action(h.CYCLE, 1)]
-
-
-@pytest.mark.parametrize(
-    ("vk", "kind"),
-    [
-        (w.VK_SPACE, h.ACTIONS), (0x57, h.CLOSE), (0x4D, h.MINIMIZE),
-        (0x5A, h.REOPEN_CLOSED), (0x48, h.HIDE), (0x50, h.PIN),
-    ],
-)  # fmt: skip
-def test_every_other_ctrl_shortcut(hook, vk, kind):
-    key(hook, w.VK_LCONTROL)
-    key(hook, vk)
-    assert [a.kind for a in hook.drain()] == [kind]
+    for vk in (0x57, 0x51, 0x4D, 0x5A, 0x48, 0x50):
+        assert key(hook, vk) is True
+    assert hook.drain() == []
 
 
 def test_shift_tab_goes_backwards(hook):
@@ -67,10 +44,10 @@ def test_shift_tab_goes_backwards(hook):
 
 
 def test_a_release_missed_while_closed_does_not_stick(hook):
-    key(hook, w.VK_LCONTROL)
+    key(hook, w.VK_LSHIFT)
     hook.opened = False
     key(hook, 0x41)
     hook.opened = True
     hook.drain()
-    key(hook, w.VK_LEFT)
-    assert hook.drain() == [h.Action(h.CYCLE, -1)]
+    key(hook, w.VK_TAB)
+    assert hook.drain() == [h.Action(h.CYCLE, 1)]

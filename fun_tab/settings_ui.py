@@ -174,7 +174,7 @@ SETTINGS: tuple[Setting, ...] = (
     ),
     Setting(
         "close_key_enabled",
-        "Let Delete and Ctrl+W close a window",
+        "Let Delete close a window",
         "check",
         "Windows",
         section="Closing",
@@ -276,8 +276,8 @@ SETTINGS: tuple[Setting, ...] = (
         "Show what an app can do",
         "check",
         "Aiming",
-        hint="Right-click, press Ctrl+Space, or push past an app and hold still: "
-        "mute, new tab, recent files and more.",
+        hint="Right-click, or push past an app and hold still: "
+        "half the screen, mute, new tab, recent files and more.",
         section="Actions",
     ),
     Setting(
@@ -566,7 +566,6 @@ def cheatsheet(cfg: Config) -> list[tuple[str, str]]:
         rows.append(("1–9", "Jump to a slice"))
     if cfg.action_ring:
         rows.append(("Right-click", "Actions for a window"))
-    rows.append(("Ctrl + ← →", "Snap the window you pick"))
     if cfg.close_key_enabled:
         rows.append(("Del", "Close a window"))
     return rows

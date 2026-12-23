@@ -21,7 +21,7 @@ from . import win32_types as w
 from .windows_enum import AppWindow, launch_target
 from .workspaces import HOSTS
 
-MAX_RECENT = 3
+MAX_RECENT = 2
 
 
 @dataclass(frozen=True)
@@ -40,13 +40,12 @@ def _media(title: str, glyph: str, command: int) -> Action:
     return Action("media", title, glyph, command)
 
 
-_PLUS, _MASK, _BACK, _MIC, _SEARCH = "\ue710", "\ue727", "\ue7a7", "\ue720", "\ue721"
+_PLUS, _MASK, _MIC, _SEARCH = "\ue710", "\ue727", "\ue720", "\ue721"
 _BROWSER = (
     _key("New tab", _PLUS, "ctrl+t"),
     _key("Private window", _MASK, "ctrl+shift+n"),
-    _key("Reopen closed tab", _BACK, "ctrl+shift+t"),
 )
-_FIREFOX = (_BROWSER[0], _key("Private window", _MASK, "ctrl+shift+p"), _BROWSER[2])
+_FIREFOX = (_BROWSER[0], _key("Private window", _MASK, "ctrl+shift+p"))
 _EDITOR = (
     _key("New file", _PLUS, "ctrl+n"),
     _key("Command palette", _SEARCH, "ctrl+shift+p"),
@@ -84,6 +83,8 @@ def build(
     """The ring for one window, clockwise. ``muted`` is None if it makes no sound."""
     ring: list[Action] = []
     if app.hwnd:
+        ring.append(Action("left", "Left half of the screen", "\ue90c"))
+        ring.append(Action("right", "Right half of the screen", "\ue90d"))
         ring.append(
             Action("untop" if topmost else "top", "Stop keeping on top" if topmost else "Keep on top",
                    "\ue74b" if topmost else "\ue74a")
@@ -96,10 +97,11 @@ def build(
         )
     for path in list(recent)[:MAX_RECENT]:
         ring.append(Action("file", os.path.basename(path.rstrip("\\/")) or path, "\ue8a5", path))
-    if app.hwnd:  # a shortcut or media key needs a window to go to
-        ring += APP_ACTIONS.get(app.exe_name.lower(), ())
+    # A shortcut or media key needs a window to go to.
+    own = APP_ACTIONS.get(app.exe_name.lower(), ()) if app.hwnd else ()
+    ring += own
     startable = app.exe_name.lower() not in HOSTS or app.aumid
-    if app.launch or (startable and launch_target(app)):
+    if own != _PLAYER and (app.launch or (startable and launch_target(app))):
         ring.append(Action("launch", "New window" if app.hwnd else "Start", "\ue8a7"))
     if app.hwnd:
         ring.append(Action("minimise", "Minimise", "\ue921"))

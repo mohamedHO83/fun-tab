@@ -1431,7 +1431,7 @@ class Overlay:
             self._enter_fan(index, select=back)
 
     def toggle_actions(self) -> bool:
-        """Right-click or Ctrl+Space. False if there is no ring to show."""
+        """Right-click or the menu key. False if there is no ring to show."""
         if self.fan_kind == "actions":
             self._leave_actions()
             return True
@@ -3551,5 +3551,3 @@ def _desaturate(img: Image.Image, amount: float) -> Image.Image:
     blended = rgb + (grey[..., None] - rgb) * max(0.0, min(1.0, amount))
     arr[..., :3] = np.clip(blended, 0, 255).astype(np.uint8)
     return Image.fromarray(arr, "RGBA")
-
-

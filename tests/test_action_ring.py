@@ -41,7 +41,7 @@ def test_only_what_makes_sense_is_offered():
 
 def test_a_closed_pin_is_only_offered_what_needs_no_window():
     closed = window(0, "spotify.exe", running=False, slot=0)
-    assert not {"top", "minimise", "close", "screen"} & set(ids(closed, screens=2))
+    assert not {"left", "right", "top", "minimise", "close", "screen"} & set(ids(closed, screens=2))
 
 
 def test_every_ring_fits_and_can_be_reached_by_eye():
@@ -185,12 +185,10 @@ def test_a_shortcut_waits_for_its_window_and_for_the_keys_to_come_up(monkeypatch
     assert len(sent) == 1, "too late to be what was asked for"
 
 
-def test_ctrl_space_and_the_menu_key_open_the_ring(monkeypatch):
+def test_the_menu_key_opens_the_ring():
     hook = hook_actions.AltTabHook()
-    monkeypatch.setattr(hook, "_ctrl_held", lambda: True)
-    hook._handle_open(w.VK_SPACE)
     hook._handle_open(w.VK_APPS)
-    assert [a.kind for a in hook.drain()] == [hook_actions.ACTIONS] * 2
+    assert [a.kind for a in hook.drain()] == [hook_actions.ACTIONS]
 
 
 def test_recent_files_never_offer_a_program(tmp_path, monkeypatch):

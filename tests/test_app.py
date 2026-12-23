@@ -232,87 +232,6 @@ def test_close_selected_asks_once_per_session(monkeypatch):
     assert closed == [9, 9]
 
 
-def test_closing_a_window_remembers_it_for_undo(monkeypatch):
-    from fun_tab.app import FunTabApp
-    from fun_tab.windows_enum import AppWindow
-
-    app = FunTabApp()
-    app.cfg = Config(close_confirm=False)
-    target = AppWindow(
-        hwnd=9, title="Notes", class_name="Notepad", pid=1, app_name="Notepad"
-    )
-    app.overlay._visible = True
-    app.overlay._apps = [target]
-    app.overlay._all_apps = [target]
-    app.overlay._selected = 0
-
-    monkeypatch.setattr("fun_tab.app.close_window", lambda hwnd: True)
-    app._close_selected()
-
-    assert app._last_closed is target
-
-
-def test_an_elevated_window_that_refuses_to_close_is_not_remembered(monkeypatch):
-    from fun_tab.app import FunTabApp
-    from fun_tab.windows_enum import AppWindow
-
-    app = FunTabApp()
-    app.cfg = Config(close_confirm=False)
-    target = AppWindow(
-        hwnd=9, title="Notes", class_name="Notepad", pid=1, app_name="Notepad"
-    )
-    app.overlay._visible = True
-    app.overlay._apps = [target]
-    app.overlay._all_apps = [target]
-    app.overlay._selected = 0
-
-    monkeypatch.setattr("fun_tab.app.close_window", lambda hwnd: False)
-    monkeypatch.setattr(w, "message_box", lambda *a, **k: w.IDOK)
-    app._close_selected()
-
-    assert app._last_closed is None
-
-
-def test_ctrl_z_relaunches_whatever_was_last_closed(monkeypatch):
-    from fun_tab.app import FunTabApp
-    from fun_tab.windows_enum import AppWindow
-
-    app = FunTabApp()
-    target = AppWindow(
-        hwnd=0,
-        title="Notes",
-        class_name="Notepad",
-        pid=1,
-        app_name="Notepad",
-        exe_path=r"C:\Windows\notepad.exe",
-    )
-    app._last_closed = target
-    app.overlay._visible = True
-
-    launched = []
-    monkeypatch.setattr(
-        "fun_tab.app.launch_app", lambda target, fallback="": launched.append(target) or True
-    )
-
-    app._reopen_last_closed()
-
-    assert launched == [r"C:\Windows\notepad.exe"]
-    assert app.overlay.visible is False, "reopening hides the wheel, like a commit does"
-
-
-def test_ctrl_z_does_nothing_when_nothing_has_been_closed(monkeypatch):
-    app = FunTabApp()
-    assert app._last_closed is None
-    launched = []
-    monkeypatch.setattr(
-        "fun_tab.app.launch_app", lambda target, fallback="": launched.append(target) or True
-    )
-
-    app._reopen_last_closed()  # must not raise
-
-    assert launched == []
-
-
 def test_ensure_consent_accepts_and_persists(tmp_path, monkeypatch):
     from fun_tab.app import _ensure_consent
     from fun_tab.privacy import CONSENT_VERSION
@@ -785,8 +704,10 @@ def _slice(hwnd, title="x"):
 
 
 def test_snapping_places_the_window_then_switches_to_it(monkeypatch):
-    app, log = _committing(monkeypatch, _slice(7))
-    app.commit(snap="left")
+    from dataclasses import replace
+
+    app, log = _committing(monkeypatch, replace(_slice(7), action="left"))
+    app.commit()
     assert log == [("left", 7), ("front", 7)]
 
 

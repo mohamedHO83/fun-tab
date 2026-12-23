@@ -141,7 +141,7 @@ class Config:
     digit_jump: bool = True
     wrap_navigation: bool = True
     close_key_enabled: bool = True
-    # Ask before posting WM_CLOSE from Delete / Ctrl+W (once per session after Yes).
+    # Ask before posting WM_CLOSE from Delete (once per session after Yes).
     close_confirm: bool = True
     minimized_last: bool = False
     # One slice per application; ` cycles that app's windows. Off = every window.
@@ -160,7 +160,7 @@ class Config:
     # or not they are running. Selecting a closed one launches it.
     #
     # Each slot is {"index", "exe", "aumid", "launch", "label"}; everything is
-    # optional except a way to recognise the app. Written by Ctrl+P, or by hand.
+    # optional except a way to recognise the app. Written by pinning, or by hand.
     slots: list[dict] = field(default_factory=list)
     pin_lane: bool = True
     pin_slot_degrees: float = 30.0  # arc per slot; the lane is capped at 180 total
@@ -181,7 +181,7 @@ class Config:
 
     # --- action ring ------------------------------------------------------
     # What an app can do, fanned out where its windows would be: right-click a
-    # slice, press Ctrl+Space, or push past an app with one window and hold
+    # slice, or push past an app and hold
     # still for `action_dwell` seconds (0 = never by holding still).
     action_ring: bool = True
     action_dwell: float = 0.5

@@ -55,21 +55,15 @@ Everything below works while Alt is held. Release Alt to switch.
 | **1**-**9**, **0** | Jump straight to that slice and switch immediately |
 | **Type any letters** | Filter by window title, app name or executable. Words match in any order, and initials work: `vsc` finds Visual Studio Code |
 | **Type an app that is not open** | Offers installed apps from the Start menu; switch to one to start it |
-| **Ctrl+Left / Ctrl+Right** | Switch to the window and fill that half of the screen the wheel is on |
-| **Ctrl+Up / Ctrl+Down** | Switch to the window and maximise it, or centre it, on that screen |
 | **Backspace** | Edit the filter |
 | **Home / End** | First / last window |
 | **`** | Step through the windows of the selected app, in the outer band |
 | **Enter**, **Space**, **left click** | Switch to the selection (a click anywhere counts) |
 | **Enter on a pinned app that isn't running** | Starts it |
-| **Right click**, **Ctrl+Space**, **menu key** | Open the action ring for the selected window: mute, new tab, recent files, keep on top, next screen, pin, hide, close and more. Point at one and let go, or press its number |
+| **Right click** (or the menu key) | Open the action ring for the selected window: left or right half of the screen, mute, new tab, recent files, keep on top, next screen, pin, hide, close and more. Point at one, then click or let go of Alt |
 | **Push past an app and hold still** | Opens the same ring, for the window you are pointing at. Over several windows it takes twice as long, so there is time to choose one. Nothing is picked until you move onto an action, so letting go still just switches |
 | **Workspaces slice** (bottom) | Push past it to bring back a saved layout, go back to the one before, or save this one |
-| **Delete**, **Ctrl+W**, **Ctrl+Q**, **middle click** | Close the selected window, keep the wheel open |
-| **Ctrl+Z** | Reopen whichever app you just closed |
-| **Ctrl+M** | Minimise the selected window |
-| **Ctrl+H** | Hide this app from the wheel (saved in Settings) |
-| **Ctrl+P** | Pin / unpin this app - gives it a fixed place on the wheel |
+| **Middle click**, **Delete** | Close the selected window, keep the wheel open |
 | **Esc** | Clear the filter, or cancel if there is no filter |
 
 Windows are ordered most-recently-used first, so Alt+Tab always lands on the app you came from and Alt+Tab+Tab lands on the one before it. With **one slice per application** (on by default) that second step is the previous *app*, not another window of the same one. Press `` ` `` to step through that app's windows; typing a filter expands matches so you can pick a specific title.
@@ -199,7 +193,7 @@ Everything still lives in `%APPDATA%\fun-tab\config.json`, written with defaults
 | `subring` | `true` | Reach past the ring to fan out the aimed app's windows |
 | `subring_enter`, `subring_exit` | `1.30`, `1.12` | Multiples of `outer_radius` at which the fan opens and closes. Different on purpose: one threshold chatters |
 | `subring_min_degrees` | `12` | Floor on a fan entry's width, so a crowded wheel still gives flickable targets |
-| `action_ring` | `true` | What an app can do, on an outer band: right click, Ctrl+Space, or hold still past an app |
+| `action_ring` | `true` | What an app can do, on an outer band: right click, or hold still past an app |
 | `action_dwell` | `0.5` | Seconds to hold still before the ring opens by itself; `0` never does |
 | `action_recent` | `true` | Offer files opened lately in the action ring. Off under privacy mode |
 | `workspaces` | `true` | The workspaces slice at the bottom of the wheel |
@@ -208,7 +202,7 @@ Everything still lives in `%APPDATA%\fun-tab\config.json`, written with defaults
 | `subring_new_window` | `true` | Offer "new window" as the last fan entry of a pinned app |
 | `launcher_enabled` | `true` | When no open window matches a search, offer Start menu apps to launch. Classic desktop shortcuts only; Store apps are not listed |
 | `search_enabled`, `digit_jump`, `close_key_enabled` | `true` | Turn off the typing, number and close bindings |
-| `close_confirm` | `true` | Ask before the first Delete/Ctrl+W close each session |
+| `close_confirm` | `true` | Ask before the first close each session |
 | `wrap_navigation` | `true` | Cycling past the end wraps around |
 | `minimized_last` | `false` | Push minimised windows to the end of the wheel |
 | `exclude_exes` | `[]` | e.g. `["teams.exe"]` - never show these (password managers are always excluded). Also edited as **Hidden apps** in Settings. |

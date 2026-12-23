@@ -92,9 +92,6 @@ class FunTabApp:
         # so the first unrelated foreground change can dismiss the card.
         self._launch_at = 0.0
         self._launch_from = 0
-        # Ctrl+Z while the wheel is open relaunches whichever app this was —
-        # a one-deep memory, not a stack, overwritten by the next close.
-        self._last_closed = None
         self._app_index = AppIndex()
         self._extras = actions.Extras()
         self._workspaces: list[workspaces.Workspace] = []
@@ -513,15 +510,14 @@ class FunTabApp:
     def _find_apps(self, query: str) -> list:
         return self._app_index.search(query, self.cfg.exclude_exes)
 
-    def commit(self, snap: str = "") -> None:
+    def commit(self) -> None:
         with self._lock:
             if not self.overlay.visible:
                 return
             app = self.overlay.selected_app()
             if app is not None and not app.hwnd and not self.overlay.query_matched:
                 app = None  # left over from an earlier search: do not start it
-            left, top, _right, _bottom = self.overlay.monitor
-            if app is not None and app.action and not snap:
+            if app is not None and app.action:
                 if app.action == "workspaces":
                     # Chosen without saying which: keep the wheel up and ask.
                     if self.overlay.open_workspaces():
@@ -535,7 +531,9 @@ class FunTabApp:
                         self._play_sound("commit")
                     else:
                         target = self.overlay.selected_slice()
-                        self.overlay.hide(land_on=app.hwnd if app.action == "keys" else 0)
+                        self.overlay.hide(
+                            land_on=app.hwnd if app.action in ("keys", "left", "right") else 0
+                        )
                         self._play_sound("commit")
                         self._act(app, target, everything)
                     return
@@ -544,8 +542,6 @@ class FunTabApp:
             return
         self._play_sound("commit")
         if app.hwnd:
-            if snap:
-                snap_window(app.hwnd, snap, w.work_area_at(left, top))
             activate_window(app.hwnd)
             self.tracker.note(app.hwnd)
             return
@@ -705,6 +701,11 @@ class FunTabApp:
                 self.overlay.show_notice(entry, "Could not open it", entry.title)
         elif kind == "launch":
             self._launch(replace(entry, action="", running=False))
+        elif kind in ("left", "right"):
+            left, top, _right, _bottom = self.overlay.monitor
+            snap_window(hwnd, kind, w.work_area_at(left, top))
+            activate_window(hwnd)
+            self.tracker.note(hwnd)
         elif kind in ("top", "untop"):
             self._keep_on_top(hwnd, kind == "top")
         elif kind == "screen":
@@ -833,8 +834,6 @@ class FunTabApp:
             self._play_sound("cycle")
         elif kind == hook_actions.COMMIT:
             self.commit()
-        elif kind == hook_actions.SNAP:
-            self.commit(snap=str(value))
         elif kind == hook_actions.CANCEL:
             if not overlay.close_ring():
                 self.cancel()
@@ -861,16 +860,6 @@ class FunTabApp:
                 self.commit()
         elif kind == hook_actions.CLOSE:
             self._close_selected()
-        elif kind == hook_actions.MINIMIZE:
-            hwnd = overlay.request_close_selected()
-            if hwnd:
-                minimize_window(hwnd)
-        elif kind == hook_actions.HIDE:
-            self._hide_selected_app()
-        elif kind == hook_actions.PIN:
-            self._toggle_pin_selected()
-        elif kind == hook_actions.REOPEN_CLOSED:
-            self._reopen_last_closed()
 
     def _dialog(self, text: str, flags: int) -> int:
         """A message box over the open wheel, which otherwise swallows its keys."""
@@ -888,12 +877,12 @@ class FunTabApp:
             return
         hwnd = self.overlay.request_close_selected()
         if hwnd:
-            self._finish_close(hwnd, app)
+            self._finish_close(hwnd)
 
     def _close(self, app) -> None:
         """Close from the action ring, where the wheel is already gone."""
         if self._may_close(app):
-            self._finish_close(app.hwnd, replace(app, action="", title=app.app_name))
+            self._finish_close(app.hwnd)
 
     def _may_close(self, app) -> bool:
         """Ask the first time each session."""
@@ -913,25 +902,15 @@ class FunTabApp:
             self._close_confirmed_session = True
         return True
 
-    def _finish_close(self, hwnd: int, app) -> None:
+    def _finish_close(self, hwnd: int) -> None:
         if close_window(hwnd):
             self.tracker.forget(hwnd)
-            # A one-deep "undo" slot, not a stack: the next close just
-            # overwrites it, same as every other "last thing you did" memory.
-            self._last_closed = app
         else:
             self._dialog(
                 "That window belongs to an elevated app, so Fun Tab "
                 "cannot close it.",
                 w.MB_OK | w.MB_ICONWARNING,
             )
-
-    def _reopen_last_closed(self) -> None:
-        if self._last_closed is None:
-            return
-        with self._lock:
-            self.overlay.hide()
-        self._launch(self._last_closed)
 
     def _persist_config(self) -> None:
         self.cfg.save()
