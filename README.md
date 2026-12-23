@@ -53,7 +53,6 @@ Everything below works while Alt is held. Release Alt to switch.
 | **Arrows** | Next / previous |
 | **Mouse wheel** | Next / previous. Pointing at an app that is playing sound, it turns that app up or down instead |
 | **Drag a slice onto another** | Puts the two windows side by side. Works between two windows of the same app too, in the outer band |
-| **Open the wheel while dragging a file** | Rest on an app, or point at it and let go of Alt, and it comes forward with the file still on the cursor |
 | **1**-**9**, **0** | Jump straight to that slice and switch immediately |
 | **Type any letters** | Filter by window title, app name or executable. Words match in any order, and initials work: `vsc` finds Visual Studio Code |
 | **Type an app that is not open** | Offers installed apps from the Start menu; switch to one to start it |
@@ -70,13 +69,11 @@ Everything below works while Alt is held. Release Alt to switch.
 
 Windows are ordered most-recently-used first, so Alt+Tab always lands on the app you came from and Alt+Tab+Tab lands on the one before it. With **one slice per application** (on by default) that second step is the previous *app*, not another window of the same one. Press `` ` `` to step through that app's windows; typing a filter expands matches so you can pick a specific title.
 
-## Sound, pairs and files
+## Sound and pairs
 
 **Living sound.** Bars move around the slice of every app that is playing. Point at one and scroll to change the volume of that app alone. Only the loudness Windows reports is read, never the sound itself, and only while the wheel is open.
 
 **Side by side.** Press on a slice, drag it onto another and your live windows show how they would share the screen. Let go to do it. The one you dragged to the right goes on the left, and the other way round. **Go back**, on the workspaces slice, undoes it.
-
-**Carrying a file.** Start dragging a file, open the wheel without letting go, and rest on an app for half a second. It comes forward and you drop the file in it. Letting go over the wheel itself drops nothing; it only switches. Windows does not let an ordinary program hand files to one running as administrator.
 
 ## Workspaces
 
@@ -208,7 +205,6 @@ Everything still lives in `%APPDATA%\fun-tab\config.json`, written with defaults
 | `action_recent` | `true` | Offer files opened lately in the action ring. Off under privacy mode |
 | `living_sound` | `true` | Bars around apps that are playing; scroll on one for its volume |
 | `fuse` | `true` | Drag a slice onto another to put the two windows side by side |
-| `carry` | `true` | Open the wheel while dragging a file to take it to another window |
 | `workspaces` | `true` | The workspaces slice at the bottom of the wheel |
 | `workspace_minimize_others` | `true` | Minimise windows that are not part of the workspace |
 | `workspace_launch` | `true` | Start a workspace's apps when they are closed |

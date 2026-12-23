@@ -40,7 +40,6 @@ from .windows_enum import (
     group_key,
     present_windows,
 )
-from .carry import DropTarget
 from .sounding import Listener, clear_boxes, draw_bars
 from .workspaces import draw_map
 
@@ -60,7 +59,6 @@ FAN_OUTER = 1.34
 # drawing, so their entries are wider than a window's numeral and may spread
 # further round.
 ACTION_DEGREES = 15.0
-CARRY_DWELL = 0.55  # seconds resting on a slice before what is carried goes there
 WM_MOUSEACTIVATE, MA_NOACTIVATE = 0x0021, 3
 WORKSPACE_DEGREES = 26.0
 WIDE_FAN_DEGREES = 190.0
@@ -498,9 +496,6 @@ class Overlay:
         self.fuse_for: Optional[Callable[[AppWindow, AppWindow], Optional[AppWindow]]] = None
         self._press: Optional[Press] = None
         self._fused: Optional[AppWindow] = None  # what letting go would do
-        # Something is being dragged from another program over the wheel.
-        self._carrying = False
-        self._drops = DropTarget(self._carried_over, self._carry_dropped)
         self._sound_at = 0.0
         self._sound_boxes: list[tuple[int, int, int, int]] = []
         self._sound_heard: frozenset[str] = frozenset()
@@ -622,7 +617,6 @@ class Overlay:
         self._preview.hwnd = self._preview_hwnd
         self._origin.hwnd = self._origin_hwnd
         self._worker.start()
-        self._drops.register((self._dim_hwnd, self._sky_hwnd, self.hwnd))
         return self.hwnd
 
     def destroy(self) -> None:
@@ -630,7 +624,6 @@ class Overlay:
         self._mirror.close()
         self._worker.stop()
         self.listener.stop()
-        self._drops.revoke()
         for surface in (self._dim, self._wheel, self._preview, self._origin, self._sound, self._held):
             surface.destroy()
         thread = self._capture_thread
@@ -1062,7 +1055,6 @@ class Overlay:
         self._present_origin()
         self._volume_shown = None
         self._press = self._fused = None
-        self._carrying = False
         self._sound_heard = frozenset()
         if self.cfg.living_sound:
             self.listener.start()
@@ -1546,9 +1538,6 @@ class Overlay:
         Over a fan of several windows a pause may just be someone reading them,
         so there it takes twice as long.
         """
-        if self._carrying:
-            self._maybe_deliver(now)
-            return
         wait = self.cfg.action_dwell
         if not wait or not self._aim_live or not self._layers or self._press is not None:
             return
@@ -2193,29 +2182,6 @@ class Overlay:
             return
         if self._dirty or self._animating():
             self._render(now)
-
-    # -- carry -------------------------------------------------------------
-
-    def _carried_over(self) -> bool:
-        if not self._visible or not self.cfg.carry:
-            return False
-        if not self._carrying:
-            self._carrying = True
-            self._label_changed()
-        return True
-
-    def _carry_dropped(self) -> None:
-        """Let go over the wheel itself: at least go to where it was aimed."""
-        if self._visible and self.cfg.carry and self._on_commit:
-            self._on_commit()
-
-    def _maybe_deliver(self, now: float) -> None:
-        """Resting on a window brings it forward, still carrying."""
-        app = self.selected_app()
-        if not self._aim_live or app is None or not app.hwnd or app.action:
-            return
-        if now - self._aim_still_since >= CARRY_DWELL and self._on_commit:
-            self._on_commit()
 
     def _label_changed(self) -> None:
         if self._layers is not None:
@@ -3212,8 +3178,6 @@ class Overlay:
         """The bottom line: whichever affordance this slice actually has."""
         from .hotkey import alt_backtick, parse_hotkey, trigger_label
 
-        if self._carrying:
-            return "rest on a window to bring it forward, then drop"
         if self._press is not None and self._press.dragging:
             if self._fused is not None:
                 return "let go to put them side by side"
@@ -3278,7 +3242,6 @@ class Overlay:
             title,
             volume if volume is not None and volume[0] == exe else None,
             self._fused.title if self._fused is not None else "",
-            self._carrying,
             self._press is not None and self._press.dragging,
             exe in self._sound_heard,
             app.subtitle if self.cfg.title_privacy == "full" else "",

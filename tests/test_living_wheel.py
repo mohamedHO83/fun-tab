@@ -1,18 +1,16 @@
-"""Living sound, dragging slices together, and files carried over the wheel."""
+"""Living sound, and dragging slices together."""
 
 from __future__ import annotations
 
-import ctypes
 import math
 import time
-from ctypes import wintypes
 
 import numpy as np
 import pytest
 
-from fun_tab import carry, sounding
+from fun_tab import sounding
 from fun_tab.app import FunTabApp
-from fun_tab.overlay import CARRY_DWELL, Press
+from fun_tab.overlay import Press
 from fun_tab.windows_enum import AppWindow
 
 
@@ -26,7 +24,7 @@ def window(hwnd, exe="chrome.exe", **more):
 @pytest.fixture
 def app(monkeypatch):
     app = FunTabApp()
-    app.cfg.living_sound = app.cfg.fuse = app.cfg.carry = True
+    app.cfg.living_sound = app.cfg.fuse = True
     overlay = app.overlay
     overlay.fuse_for = app._fuse_for
     windows = [window(1), window(2, "word.exe"), window(3, "spotify.exe")]
@@ -153,46 +151,3 @@ def test_letting_go_on_another_window_commits(app):
 def test_fuse_can_be_turned_off(app):
     app.cfg.fuse = False
     assert drag(app, 0, (800, 500), 1) is None
-
-
-# -- carry ----------------------------------------------------------------------
-
-
-def call(target, slot, *args):
-    table = ctypes.cast(ctypes.c_void_p(target._object.value), ctypes.POINTER(ctypes.c_void_p))
-    return carry._METHODS[slot](table[slot])(target._this, *args)
-
-
-def test_the_wheel_never_offers_to_move_or_take_the_file():
-    seen = []
-    target = carry.DropTarget(lambda: True, lambda: seen.append("drop"))
-    effect = wintypes.DWORD(1 | 2 | 4)
-    assert call(target, 3, None, 1, 0, ctypes.byref(effect)) == 0
-    assert effect.value == 1, "copy, so the cursor is not the forbidden sign"
-    effect = wintypes.DWORD(2)
-    call(target, 4, 1, 0, ctypes.byref(effect))
-    assert effect.value == 0, "a move would make the other program delete the file"
-    effect = wintypes.DWORD(1)
-    call(target, 6, None, 0, 0, ctypes.byref(effect))
-    assert effect.value == 0 and seen == ["drop"]
-
-
-def test_resting_brings_a_window_forward_but_starts_nothing(app):
-    overlay = app.overlay
-    assert overlay._carried_over() and overlay._carrying
-    now = time.perf_counter()
-    overlay._aim_still_since = now - CARRY_DWELL / 2
-    overlay._maybe_dwell(now)
-    assert not app.committed
-    overlay._aim_still_since = now - CARRY_DWELL * 2
-    overlay._apps[2] = window(0, "spotify.exe", running=False, slot=0)
-    overlay._maybe_dwell(now)
-    assert not app.committed
-    overlay._selected = 0
-    overlay._maybe_dwell(now)
-    assert app.committed
-
-
-def test_carry_can_be_turned_off(app):
-    app.cfg.carry = False
-    assert not app.overlay._carried_over() and not app.overlay._carrying

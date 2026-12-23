@@ -304,14 +304,6 @@ SETTINGS: tuple[Setting, ...] = (
         hint="Puts the two windows side by side. Go back, on the workspaces slice, undoes it.",
         section="Dragging",
     ),
-    Setting(
-        "carry",
-        "Carry files through the wheel",
-        "check",
-        "Aiming",
-        hint="Start dragging a file, open the wheel, and rest on an app to bring it forward.",
-        section="Dragging",
-    ),
     Setting("search_enabled", "Type letters to filter the list", "check", "Aiming", section="With the keyboard"),
     Setting(
         "launcher_enabled",

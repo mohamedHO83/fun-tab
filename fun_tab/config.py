@@ -187,8 +187,6 @@ class Config:
     action_dwell: float = 0.5
     action_recent: bool = True  # offer files opened lately
 
-    # Open the wheel while dragging a file, to take it to another window.
-    carry: bool = True
     # Drag a slice onto another to put the two windows side by side.
     fuse: bool = True
 
