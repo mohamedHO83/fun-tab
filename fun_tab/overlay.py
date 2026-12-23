@@ -27,6 +27,7 @@ from typing import Callable, Optional
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from . import wallpaper
 from . import win32_types as w
 from .config import Config, Theme, alpha
 from .config import mix as _mix
@@ -321,6 +322,11 @@ class Overlay:
         self._capture_lock = threading.Lock()
         self._capture_thread: Optional[threading.Thread] = None
         self._plate_lock = threading.Lock()
+        # The wallpaper, treated and ready, per monitor. What Orbit's windows
+        # lift off from: a blur of the windows themselves would leave their
+        # ghosts behind, and goes black under a dark app.
+        self._walls: dict[tuple[int, int, int, int], tuple] = {}
+        self._wall_thread: Optional[threading.Thread] = None
         self._plate: Optional[Image.Image] = None
         self._plate_rect: tuple[int, int, int, int] = (0, 0, 0, 0)
         self._plate_at = 0.0
@@ -539,6 +545,8 @@ class Overlay:
         thread = self._capture_thread
         if thread is not None:
             thread.join(0.5)
+        if self._wall_thread is not None:
+            self._wall_thread.join(0.5)
         self._grabber.destroy()
         self._capture_grabber.destroy()
 
@@ -571,6 +579,8 @@ class Overlay:
         with self._plate_lock:
             self._plate = None  # blur/veil/scale may all have moved
         self._backdrop_plate = None
+        if self.hwnd:
+            self._refresh_walls()
         self._apply_metrics(self._dpi)
 
     def prewarm_render(self, apps: list[AppWindow]) -> None:
@@ -583,6 +593,7 @@ class Overlay:
         """
         if self._visible or not apps:
             return
+        self._refresh_walls()
         self._update_monitor()
         saved = (
             self._apps, self._selected, self._lane_count, self._all_apps, self._layers
@@ -2727,6 +2738,9 @@ class Overlay:
             return
         self._update_monitor()
         rect = self._monitor
+        self._refresh_walls()  # it may have changed; shows from the next open
+        if self._wall(rect) is not None:
+            return  # no need to read the screen at all
         with self._plate_lock:
             if self._plate_is_fresh(rect):
                 return
@@ -2741,6 +2755,43 @@ class Overlay:
             )
             self._capture_thread = thread
         thread.start()
+
+    def _refresh_walls(self) -> None:
+        """Bring the prepared wallpapers up to date, off the UI thread."""
+        if not self._orbit_wanted() or self.cfg.backdrop not in ("blur", "dim"):
+            return
+        if self._wall_thread is not None and self._wall_thread.is_alive():
+            return
+        self._wall_thread = threading.Thread(
+            target=self._load_walls,
+            args=(self.cfg, self._theme_rev),
+            name="fun-tab-wallpaper",
+            daemon=True,
+        )
+        self._wall_thread.start()
+
+    def _load_walls(self, cfg: Config, revision: int) -> None:
+        scale = max(1, cfg.dim_scale)
+        for _name, rect in w.enumerate_monitors():
+            try:
+                source = wallpaper.current(rect)
+                known = self._walls.get(rect)
+                if known is not None and known[:2] == (source, revision):
+                    continue
+                size = (
+                    max(8, (rect[2] - rect[0]) // scale),
+                    max(8, (rect[3] - rect[1]) // scale),
+                )
+                picture = wallpaper.render(source, rect, size) if source else None
+                plate = treat_plate(picture, cfg) if picture is not None else None
+            except Exception:
+                continue  # a picture we cannot read: the screen capture serves
+            self._walls[rect] = (source, revision, plate)
+
+    def _wall(self, rect: tuple[int, int, int, int]) -> Optional[Image.Image]:
+        """The prepared wallpaper, when Orbit is on and it matches the settings."""
+        known = self._walls.get(rect) if self._orbit_wanted() else None
+        return known[2] if known is not None and known[1] == self._theme_rev else None
 
     def _plate_is_fresh(self, rect: tuple[int, int, int, int]) -> bool:
         """Whether the cached plate still describes `rect`. Holds _plate_lock."""
@@ -2812,7 +2863,11 @@ class Overlay:
         if mode == "none":
             return False
 
-        plate = self._resolve_plate((left, top, left + width, top + height))
+        rect = (left, top, left + width, top + height)
+        # With nothing to fly, the wallpaper would only hide what is there.
+        plate = self._wall(rect) if self._orbit_items() else None
+        if plate is None:
+            plate = self._resolve_plate(rect)
         if plate is not None:
             self._backdrop_plate = plate
             self._set_layered(self._dim_hwnd, False)

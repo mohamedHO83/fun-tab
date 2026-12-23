@@ -263,7 +263,7 @@ SETTINGS: tuple[Setting, ...] = (
         "Fly every window around the wheel, live",
         "check",
         "Windows",
-        hint="Replaces the single picture. Needs a blurred or dimmed background.",
+        hint="Your wallpaper shows behind them. Needs a blurred or dimmed background.",
         section="Picture",
     ),
     Setting(
