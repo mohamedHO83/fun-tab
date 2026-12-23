@@ -77,6 +77,10 @@ class AltTabHook:
         self._held_mouse: int | None = None
         self._held_vk: int | None = None
         self._hold_ctrl = False
+        # Ctrl and Shift pressed while the wheel is open. They are swallowed, so
+        # that Alt+Shift does not change the keyboard layout, and Windows does
+        # not count a swallowed key as held.
+        self._kept_down: set[int] = set()
         # A dialog or menu of ours is up: its keys must reach it.
         self.modal = False
 
@@ -231,13 +235,15 @@ class AltTabHook:
     def _alt_held(self) -> bool:
         return self._alt_down or bool(w.user32.GetAsyncKeyState(w.VK_MENU) & 0x8000)
 
-    @staticmethod
-    def _shift_held() -> bool:
-        return bool(w.user32.GetAsyncKeyState(w.VK_SHIFT) & 0x8000)
+    def _shift_held(self) -> bool:
+        return not self._kept_down.isdisjoint(_SHIFTS) or bool(
+            w.user32.GetAsyncKeyState(w.VK_SHIFT) & 0x8000
+        )
 
-    @staticmethod
-    def _ctrl_held() -> bool:
-        return bool(w.user32.GetAsyncKeyState(w.VK_CONTROL) & 0x8000)
+    def _ctrl_held(self) -> bool:
+        return not self._kept_down.isdisjoint(_CTRLS) or bool(
+            w.user32.GetAsyncKeyState(w.VK_CONTROL) & 0x8000
+        )
 
     @staticmethod
     def _win_held() -> bool:
@@ -343,6 +349,12 @@ class AltTabHook:
                 self._alt_down = is_down
             return False
         opened = bool(self.is_open and self.is_open())
+        if not opened:
+            self._kept_down.clear()
+        elif is_up:
+            self._kept_down.discard(vk)
+        elif is_down and vk in _CTRLS | _SHIFTS:
+            self._kept_down.add(vk)
 
         if vk in (w.VK_LMENU, w.VK_RMENU, w.VK_MENU):
             if is_down:
@@ -584,6 +596,8 @@ class AltTabHook:
         return True
 
 
+_CTRLS = frozenset((w.VK_CONTROL, w.VK_LCONTROL, w.VK_RCONTROL))
+_SHIFTS = frozenset((w.VK_SHIFT, w.VK_LSHIFT, w.VK_RSHIFT))
 _SNAP_KEYS = {
     w.VK_LEFT: "left",
     w.VK_RIGHT: "right",
