@@ -157,3 +157,25 @@ def test_shrinking_the_screenshot_is_only_done_once_per_scale(scene):
 
     scene.render(Config(dim_scale=3))
     assert sorted(scene._shrunk) == [3, 6]
+
+
+@pytest.mark.parametrize("scale", [1, 6])
+def test_a_partial_blur_leaves_no_sharp_copy_of_the_text(scale):
+    """The strength used to fade the original back in, so text stayed readable."""
+    from fun_tab.overlay import treat_plate
+
+    size = (1920 // scale, 1080 // scale)
+    lines = Image.new("RGB", size, (0, 0, 0))
+    for x in range(0, size[0], 4):
+        lines.paste((255, 255, 255), (x, 0, x + 2, size[1]))
+
+    def contrast(amount):
+        cfg = Config(theme="dark", backdrop="blur", dim_blur=amount, dim_veil=0)
+        out = treat_plate(lines, cfg).convert("L")
+        assert out.size == size
+        middle = out.crop((size[0] // 4, size[1] // 4, size[0] * 3 // 4, size[1] * 3 // 4))
+        return ImageStat.Stat(ImageChops.difference(middle, ImageChops.offset(middle, 2, 0))).mean[0]
+
+    assert contrast(0.0) > 200
+    assert contrast(0.9) < 3
+    assert contrast(0.5) < 3

@@ -85,7 +85,7 @@ SETTINGS: tuple[Setting, ...] = (
     ),
     Setting(
         "dim_blur",
-        "How soft the acrylic is",
+        "How blurry",
         "slider",
         "Background",
         low=0.0,

@@ -81,6 +81,20 @@ def _ease_out_cubic(t: float) -> float:
     return 1 - (1 - t) ** 3
 
 
+def _soften(plate: Image.Image, sigma: float) -> Image.Image:
+    """Gaussian blur, done on a reduced copy when the blur is wide enough.
+
+    Strength is the width of the blur and nothing else. Mixing the original
+    back in to weaken it leaves readable text with a haze around it.
+    """
+    size = plate.size
+    factor = max(1, int(sigma / 3))  # detail this fine would not survive anyway
+    if factor > 1:
+        plate = plate.reduce(factor)
+    plate = plate.filter(ImageFilter.GaussianBlur(sigma / factor))
+    return plate if factor == 1 else plate.resize(size, Image.Resampling.BILINEAR)
+
+
 def treat_plate(plate: Image.Image, cfg: Config) -> Image.Image:
     """Blur and darken a captured desktop plate as the backdrop settings ask.
 
@@ -93,13 +107,7 @@ def treat_plate(plate: Image.Image, cfg: Config) -> Image.Image:
     amount = 0.0 if cfg.backdrop == "dim" else cfg.dim_blur
 
     if amount > 0.01:
-        # Keep the blur radius smaller than the old implementation. The
-        # previous mapping made the blur feel "smudgy" instead of glass.
-        # Slightly larger blur radius to hide the low-resolution capture
-        # (dim_scale) when stretching the plate back up.
-        radius = max(1.0, min(plate.size) / 20.0) * amount
-        soft = plate.filter(ImageFilter.BoxBlur(radius))
-        plate = soft if amount > 0.99 else Image.blend(plate, soft, amount)
+        plate = _soften(plate, min(plate.size) / 35.0 * amount)
 
     if cfg.dim_veil > 0:
         if cfg.backdrop == "dim":

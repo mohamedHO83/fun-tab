@@ -166,7 +166,7 @@ Everything still lives in `%APPDATA%\fun-tab\config.json`, written with defaults
 | `appear_duration` | `0.11` | Seconds for the open animation |
 | `transition_duration` | `0.13` | Seconds for the selection crossfade |
 | `max_fps` | `144` | Frame cap while the wheel is open |
-| `dim_blur`, `dim_veil`, `dim_scale` | `1.0`, `40`, `6` | Backdrop softness, darkening, and capture resolution divisor |
+| `dim_blur`, `dim_veil`, `dim_scale` | `1.0`, `40`, `6` | Backdrop blur width (`0` is sharp), darkening, and capture resolution divisor |
 | `backdrop_ttl` | `0.5` | Seconds a captured backdrop is reused before it's grabbed again |
 | `preview_enabled` | `true` | The live preview card |
 | `preview_position` | `"top-left"` | `top`/`bottom` + `left`/`right`/`center` |
