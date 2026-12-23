@@ -307,8 +307,9 @@ class WINDOWCOMPOSITIONATTRIBDATA(ctypes.Structure):
     ]
 
 
-# Accent states for SetWindowCompositionAttribute. The overlay does not use
-# these: on a full-screen topmost window this API returns success and then
+# Accent states for SetWindowCompositionAttribute. Used only to blur a live
+# wallpaper that we host ourselves (see live_wallpaper.py), never the desktop:
+# over other programs' windows, full-screen, the API returns success and then
 # composites a flat tint with no trace of the windows behind it, which is what
 # made the backdrop look black. Kept so backdrop_probe.py can demonstrate that
 # on any given build before someone tries it again.

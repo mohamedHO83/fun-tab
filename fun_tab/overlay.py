@@ -27,7 +27,7 @@ from typing import Callable, Optional
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from . import wallpaper
+from . import live_wallpaper, wallpaper
 from . import win32_types as w
 from .config import Config, Theme, alpha
 from .config import mix as _mix
@@ -97,6 +97,14 @@ def _soften(plate: Image.Image, sigma: float) -> Image.Image:
     return plate if factor == 1 else plate.resize(size, Image.Resampling.BILINEAR)
 
 
+def _veil(cfg: Config) -> float:
+    """How much of the background "How dark" takes away, 0..1."""
+    if cfg.backdrop == "dim":
+        return max(0.0, min(1.0, cfg.dim_veil / 255.0))
+    # dim_veil is 0..220-ish; map it to a softer 0..~0.52 tint.
+    return max(0.0, min(1.0, cfg.dim_veil / 220.0)) * 0.52
+
+
 def treat_plate(plate: Image.Image, cfg: Config) -> Image.Image:
     """Blur and darken a captured desktop plate as the backdrop settings ask.
 
@@ -116,7 +124,7 @@ def treat_plate(plate: Image.Image, cfg: Config) -> Image.Image:
             # Plain darken for the "dim" mode.
             if plate.mode != "RGB":
                 plate = plate.convert("RGB")
-            factor = max(0.0, 1.0 - cfg.dim_veil / 255.0)
+            factor = 1.0 - _veil(cfg)
             plate = plate.point([int(v * factor) for v in range(256)] * 3)
         else:
             # Acrylic-ish tint blend: translucent uniform veil rather than a
@@ -126,9 +134,7 @@ def treat_plate(plate: Image.Image, cfg: Config) -> Image.Image:
                 plate = plate.convert("RGBA")
             tint_rgb = theme.card_fill[:3]
             tint = Image.new("RGBA", plate.size, tint_rgb + (255,))
-            # dim_veil is 0..220-ish; map it to a softer 0..~0.52 tint.
-            strength = max(0.0, min(1.0, cfg.dim_veil / 220.0)) * 0.52
-            plate = Image.blend(plate, tint, strength)
+            plate = Image.blend(plate, tint, _veil(cfg))
 
     return plate.convert("RGBA")
 
@@ -306,6 +312,11 @@ class Overlay:
 
         self.hwnd = 0
         self._dim_hwnd = 0
+        # Under the backdrop, and only for a live wallpaper that is blurred:
+        # the blur is a window effect and needs something below it to work on.
+        self._sky_hwnd = 0
+        self._mirror = live_wallpaper.Mirror()
+        self._acrylic: Optional[tuple] = None  # the tint the backdrop has now
         self._preview_hwnd = 0
         self._origin_hwnd = 0
         self._wndprocs: list = []
@@ -498,6 +509,7 @@ class Overlay:
     def create(self) -> int:
         hinstance = w.kernel32.GetModuleHandleW(None)
         self._register(hinstance, "FunTabDimClass", self._make_passive_proc())
+        self._register(hinstance, "FunTabSkyClass", self._make_passive_proc())
         self._register(hinstance, "FunTabWheelClass", self._make_wheel_proc())
         self._register(hinstance, "FunTabPreviewClass", self._make_passive_proc())
         self._register(hinstance, "FunTabOriginClass", self._make_passive_proc())
@@ -523,6 +535,7 @@ class Overlay:
             )
             return int(hwnd or 0)
 
+        self._sky_hwnd = make("FunTabSkyClass", "Fun Tab Wallpaper")
         self._dim_hwnd = make("FunTabDimClass", "Fun Tab Backdrop")
         self.hwnd = make("FunTabWheelClass", "Fun Tab")
         self._preview_hwnd = make("FunTabPreviewClass", "Fun Tab Preview")
@@ -539,6 +552,7 @@ class Overlay:
 
     def destroy(self) -> None:
         self._orbit.close()
+        self._mirror.close()
         self._worker.stop()
         for surface in (self._dim, self._wheel, self._preview, self._origin):
             surface.destroy()
@@ -551,7 +565,8 @@ class Overlay:
         self._capture_grabber.destroy()
 
     def own_hwnds(self) -> tuple[int, ...]:
-        return (self._dim_hwnd, self.hwnd, self._preview_hwnd, self._origin_hwnd)
+        ours = (self._dim_hwnd, self.hwnd, self._preview_hwnd, self._origin_hwnd)
+        return (*ours, self._sky_hwnd) if self._sky_hwnd else ours
 
     def apply_config(self, cfg: Config) -> None:
         self.cfg = cfg
@@ -655,7 +670,7 @@ class Overlay:
         def wndproc(hwnd, msg, wparam, lparam):
             if msg == w.WM_DESTROY:
                 return 0
-            if msg == w.WM_PAINT and hwnd == self._dim_hwnd:
+            if msg == w.WM_PAINT and hwnd in (self._dim_hwnd, self._sky_hwnd):
                 self._paint_backdrop(hwnd)
                 return 0
             if msg == w.WM_ERASEBKGND:
@@ -877,7 +892,9 @@ class Overlay:
         # Decided before anything of ours is on screen, so a capture that has
         # to happen here cannot catch the overlay in it.
         show_backdrop = self._present_backdrop(left, top, width, height)
-        orbit = self._orbit_wanted() and self._backdrop_plate is not None
+        orbit = self._orbit_wanted() and (
+            self._backdrop_plate is not None or self._mirror.active
+        )
         self._card_on = self.cfg.preview_enabled and not orbit
 
         self._rebuild_layers()
@@ -902,6 +919,17 @@ class Overlay:
         # The backdrop is sized explicitly because blur mode has no
         # UpdateLayeredWindow call to place it; the wheel and card were already
         # positioned by their own presents.
+        if self._mirror.active and self._acrylic:
+            w.user32.SetWindowPos(
+                self._sky_hwnd,
+                w.HWND_TOPMOST,
+                left,
+                top,
+                width,
+                height,
+                w.SWP_SHOWWINDOW | w.SWP_NOACTIVATE,
+            )
+            w.user32.UpdateWindow(self._sky_hwnd)
         if show_backdrop:
             w.user32.SetWindowPos(
                 self._dim_hwnd,
@@ -923,6 +951,7 @@ class Overlay:
             self._orbit_clear(),
             self._orbit_items(),
             self._selected,
+            under=self._sky_hwnd if self._acrylic else 0,
         ):
             self._card_on = self.cfg.preview_enabled
             self._render_preview(self._shown_at, force=True)
@@ -983,8 +1012,10 @@ class Overlay:
     def _end_landing(self) -> None:
         self._orbit.close()
         flags = w.SWP_HIDEWINDOW | w.SWP_NOMOVE | w.SWP_NOSIZE | w.SWP_NOACTIVATE
-        w.user32.SetWindowPos(self._dim_hwnd, w.HWND_TOPMOST, 0, 0, 0, 0, flags)
-        self._set_layered(self._dim_hwnd, False)  # drops the landing's fade too
+        for hwnd in (self._dim_hwnd, self._sky_hwnd):
+            w.user32.SetWindowPos(hwnd, w.HWND_TOPMOST, 0, 0, 0, 0, flags)
+            self._set_layered(hwnd, False)  # drops the landing's fade too
+        self._mirror.close()
         self._backdrop_plate = None
 
     def hide(self, land_on: int = 0) -> None:
@@ -2864,6 +2895,12 @@ class Overlay:
             return False
 
         rect = (left, top, left + width, top + height)
+        if self._open_live_wallpaper(rect):
+            self._backdrop_plate = None
+            self._set_layered(self._dim_hwnd, False)
+            return True
+        self._set_acrylic(None)
+
         # With nothing to fly, the wallpaper would only hide what is there.
         plate = self._wall(rect) if self._orbit_items() else None
         if plate is None:
@@ -2887,16 +2924,52 @@ class Overlay:
         self._dim.present(left, top)
         return True
 
+    def _open_live_wallpaper(self, rect: tuple[int, int, int, int]) -> bool:
+        """Mirror an animated wallpaper behind Orbit, if one is running there."""
+        cfg = self.cfg
+        if not self._orbit_wanted() or not self._orbit_items():
+            return False
+        desktop = live_wallpaper.find(rect)
+        if desktop is None:
+            return False
+        if cfg.backdrop == "dim" or cfg.dim_blur <= 0.01:
+            # The windows fly in the same sheet, over the mirror.
+            self._set_acrylic(None)
+            return self._mirror.open(self._dim_hwnd, desktop, 1.0 - _veil(cfg))
+        if not live_wallpaper.blur_available():
+            return False
+        self._set_layered(self._sky_hwnd, False)
+        if not self._mirror.open(self._sky_hwnd, desktop):
+            return False
+        if self._set_acrylic(
+            live_wallpaper.tint(self.theme.card_fill[:3], cfg.dim_veil / 220.0)
+        ):
+            return True
+        self._mirror.close()
+        return False
+
+    def _set_acrylic(self, tint: Optional[tuple]) -> bool:
+        if tint == self._acrylic:
+            return True
+        if not live_wallpaper.set_blur(self._dim_hwnd, tint):
+            return False
+        self._acrylic = tint
+        return True
+
     def _paint_backdrop(self, hwnd: int) -> None:
         """Blow the small blurred plate up over the whole backdrop window."""
         ps = w.PAINTSTRUCT()
         hdc = w.user32.BeginPaint(hwnd, ctypes.byref(ps))
         try:
             plate = self._backdrop_plate
-            if not hdc or plate is None:
-                return
             rect = w.RECT()
-            if not w.user32.GetClientRect(hwnd, ctypes.byref(rect)):
+            if not hdc or not w.user32.GetClientRect(hwnd, ctypes.byref(rect)):
+                return
+            if self._mirror.active:
+                # Black, which to the compositor is also fully see-through.
+                w.user32.FillRect(hdc, ctypes.byref(rect), w.gdi32.GetStockObject(4))
+                return
+            if plate is None:
                 return
             self._grabber.stretch_to(hdc, rect.right, rect.bottom, plate)
         finally:

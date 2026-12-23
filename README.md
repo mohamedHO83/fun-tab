@@ -171,7 +171,7 @@ Everything still lives in `%APPDATA%\fun-tab\config.json`, written with defaults
 | `dim_blur`, `dim_veil`, `dim_scale` | `1.0`, `40`, `6` | Backdrop blur width (`0` is sharp), darkening, and capture resolution divisor |
 | `backdrop_ttl` | `0.5` | Seconds a captured backdrop is reused before it's grabbed again |
 | `preview_enabled` | `true` | The live preview card |
-| `orbit` | `true` | Every open window flies out, live, to a ring around the wheel, and the chosen one flies home. Your wallpaper, blurred, is behind them. Replaces the card; needs `preview_enabled` and a `blur` or `dim` backdrop. Follows the Windows "animation effects" switch |
+| `orbit` | `true` | Every open window flies out, live, to a ring around the wheel, and the chosen one flies home. Your wallpaper, blurred, is behind them; an animated one (Wallpaper Engine and the like) keeps moving, with a fixed amount of blur, or none if `dim_blur` is `0`. Replaces the card; needs `preview_enabled` and a `blur` or `dim` backdrop. Follows the Windows "animation effects" switch |
 | `preview_position` | `"top-left"` | `top`/`bottom` + `left`/`right`/`center` |
 | `preview_width`, `preview_height`, `preview_margin` | `400`, `225`, `48` | Card size and screen inset |
 | `prefetch_previews` | `false` | Capture other windows in the background too |

@@ -245,6 +245,7 @@ class Orbit:
 
     def __init__(self) -> None:
         self._host = 0
+        self._sheet = 0  # what fades away on landing
         self._origin = (0, 0)
         self._size = (0, 0)
         self._clear: Rect = (0.0, 0.0, 0.0, 0.0)
@@ -271,10 +272,14 @@ class Orbit:
         clear: Rect,
         items: Iterable[Item],
         selected: int,
+        under: int = 0,
     ) -> bool:
         """Put every window over itself, ready to fly. False if none could be."""
         self.close()
         self._host = int(host)
+        # Fading a window costs it its blur, so where there is a sheet below a
+        # blurred one, that is what fades: the real windows come through soft.
+        self._sheet = int(under or host)
         self._origin = (monitor[0], monitor[1])
         self._size = (monitor[2] - monitor[0], monitor[3] - monitor[1])
         self._clear = clear
@@ -294,8 +299,8 @@ class Orbit:
 
     def close(self) -> None:
         if self.landing:
-            style = int(w.user32.GetWindowLongW(self._host, -20))
-            w.user32.SetWindowLongW(self._host, -20, style & ~_CLICK_THROUGH)
+            style = int(w.user32.GetWindowLongW(self._sheet, -20))
+            w.user32.SetWindowLongW(self._sheet, -20, style & ~_CLICK_THROUGH)
         for flyer in self._flyers.values():
             w.dwmapi.DwmUnregisterThumbnail(flyer.handle)
         self._flyers.clear()
@@ -417,9 +422,9 @@ class Orbit:
         self._land_at = time.perf_counter()
         # Layered only now: the last frames fade the whole sheet away, so the
         # real window is revealed under its double instead of popping in.
-        style = int(w.user32.GetWindowLongW(self._host, -20))
-        w.user32.SetWindowLongW(self._host, -20, style | w.WS_EX_LAYERED | _CLICK_THROUGH)
-        w.user32.SetLayeredWindowAttributes(self._host, 0, 255, w.LWA_ALPHA)
+        style = int(w.user32.GetWindowLongW(self._sheet, -20))
+        w.user32.SetWindowLongW(self._sheet, -20, style | w.WS_EX_LAYERED | _CLICK_THROUGH)
+        w.user32.SetLayeredWindowAttributes(self._sheet, 0, 255, w.LWA_ALPHA)
         return True
 
     def tick_landing(self, now: float) -> bool:
@@ -443,7 +448,7 @@ class Orbit:
             self._present(flyer)
         fade = max(0.0, (t - 0.55) / 0.45)
         w.user32.SetLayeredWindowAttributes(
-            self._host, 0, int(255 * (1.0 - fade)), w.LWA_ALPHA
+            self._sheet, 0, int(255 * (1.0 - fade)), w.LWA_ALPHA
         )
         return True
 
