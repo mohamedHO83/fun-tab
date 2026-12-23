@@ -68,6 +68,13 @@ class AppWindow:
     slot: int = -1
     launch: str = ""
     running: bool = True
+    # --- entries that do something other than switch ----------------------
+    # Set on the fan's action and workspace entries, and on the workspaces
+    # slice itself. ``value`` is whatever carrying the action out needs.
+    action: str = ""
+    glyph: str = ""
+    note: str = ""
+    value: object = field(default=None, repr=False, compare=False)
 
     @property
     def is_pinned(self) -> bool:
@@ -658,7 +665,7 @@ def enumerate_windows(
 
     prune_icon_cache(hwnds)
     live_pids = {a.pid for a in result}
-    for pid in [p for p in _exe_by_pid if p not in live_pids]:
+    for pid in [p for p in list(_exe_by_pid) if p not in live_pids]:
         _exe_by_pid.pop(pid, None)  # PIDs get recycled; never trust a dead one
     return result
 
@@ -1075,6 +1082,82 @@ def snap_window(hwnd: int, side: str, work: tuple[int, int, int, int]) -> bool:
     if side == "max" and style & WS_MAXIMIZEBOX:
         w.user32.ShowWindow(hwnd, w.SW_MAXIMIZE)
     return True
+
+
+def frame_rect(hwnd: int) -> Optional[tuple[int, int, int, int]]:
+    """A window's visible edges on screen, without its invisible borders."""
+    rect = w.RECT()
+    if not hwnd or not w.user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        return None
+    pad = _frame_inset(hwnd, rect)
+    return (rect.left + pad[0], rect.top + pad[1], rect.right - pad[2], rect.bottom - pad[3])
+
+
+def place_window(
+    hwnd: int,
+    goal: tuple[int, int, int, int],
+    *,
+    maximize: bool = False,
+    raise_it: bool = True,
+) -> bool:
+    """Put a window's visible edges at ``goal`` without giving it the keyboard.
+
+    May wait on the window's own program, so not for the UI thread.
+    """
+    if not hwnd or not w.user32.IsWindow(hwnd) or w.user32.IsHungAppWindow(hwnd):
+        return False
+    if window_is_elevated(hwnd):
+        return False
+    SW_SHOWNOACTIVATE, WS_THICKFRAME = 4, 0x00040000
+    if maximize and w.user32.IsZoomed(hwnd) and not w.user32.IsIconic(hwnd):
+        now = frame_rect(hwnd)
+        middle = ((now[0] + now[2]) // 2, (now[1] + now[3]) // 2) if now else (-1, -1)
+        if goal[0] <= middle[0] < goal[2] and goal[1] <= middle[1] < goal[3]:
+            _raise_quietly(hwnd, raise_it)
+            return True  # already filling that screen
+    if w.user32.IsIconic(hwnd) or w.user32.IsZoomed(hwnd):
+        w.user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
+        if w.user32.IsZoomed(hwnd):  # it was minimised while maximised
+            w.user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
+    if maximize:  # a normal size to return to, on the right screen
+        wide, tall = goal[2] - goal[0], goal[3] - goal[1]
+        goal = (
+            goal[0] + wide // 8, goal[1] + tall // 8, goal[2] - wide // 8, goal[3] - tall // 8
+        )  # fmt: skip
+    fixed = not int(w.user32.GetWindowLongW(hwnd, -16)) & WS_THICKFRAME
+    # Twice, for the same reason as in `snap_window`.
+    for _ in range(2):
+        rect = w.RECT()
+        if not w.user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return False
+        pad = _frame_inset(hwnd, rect)
+        flags = w.SWP_NOZORDER | w.SWP_NOACTIVATE | (w.SWP_NOSIZE if fixed else 0)
+        w.user32.SetWindowPos(
+            hwnd,
+            None,
+            goal[0] - pad[0],
+            goal[1] - pad[1],
+            goal[2] - goal[0] + pad[0] + pad[2],
+            goal[3] - goal[1] + pad[1] + pad[3],
+            flags,
+        )
+    _raise_quietly(hwnd, raise_it)
+    if maximize:
+        w.user32.ShowWindow(hwnd, w.SW_MAXIMIZE)
+    return True
+
+
+def _raise_quietly(hwnd: int, wanted: bool) -> None:
+    """Above every ordinary window, without taking the keyboard.
+
+    Windows ignores a plain "bring to top" from a program that is not in front,
+    so it goes above everything and comes straight back down to the top.
+    """
+    if not wanted or int(w.user32.GetWindowLongW(hwnd, -20)) & 0x8:  # WS_EX_TOPMOST
+        return
+    flags = w.SWP_NOACTIVATE | w.SWP_NOMOVE | w.SWP_NOSIZE
+    w.user32.SetWindowPos(hwnd, w.HWND_TOPMOST, 0, 0, 0, 0, flags)
+    w.user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, flags)  # HWND_NOTOPMOST
 
 
 def window_is_elevated(hwnd: int) -> bool:

@@ -26,6 +26,8 @@ FOLLOW_RATE = 13.0  # 1/s; how eagerly a window closes in on where it belongs
 LAND_SECONDS = 0.22
 SELECTED_SCALE = 1.16
 IDLE_OPACITY = 210
+PLANNED_OPACITY = 235  # a window shown where a workspace would put it
+UNPLANNED_OPACITY = 70
 
 _CLICK_THROUGH = 0x20  # WS_EX_TRANSPARENT: the real window is already in charge
 _FLAGS = 0x1 | 0x4 | 0x8  # destination rect, opacity, visible
@@ -254,6 +256,10 @@ class Orbit:
         self._last = 0.0
         self._land_at: Optional[float] = None
         self._landing_on = 0
+        self._homes: dict[int, Optional[Rect]] = {}
+        # Where windows would go if the workspace pointed at were chosen, by
+        # window. While it is set, they fly there instead of round the wheel.
+        self.plan: dict[int, Rect] = {}
         self._fast_timer = False
         self.animate = True
 
@@ -308,6 +314,8 @@ class Orbit:
         self._host = 0
         self._land_at = None
         self._landing_on = 0
+        self._homes = {}
+        self.plan = {}
         if self._fast_timer:
             ctypes.windll.winmm.timeEndPeriod(1)
             self._fast_timer = False
@@ -391,12 +399,19 @@ class Orbit:
         for slot, flyer in self._flyers.items():
             chosen = slot == selected
             goal = _scaled(flyer.spot, SELECTED_SCALE, self._size) if chosen else flyer.spot
+            shade = 255 if chosen else IDLE_OPACITY
+            if self.plan:
+                goal = self.plan.get(flyer.item.hwnd, flyer.spot)
+                shade = PLANNED_OPACITY if flyer.item.hwnd in self.plan else UNPLANNED_OPACITY
             flyer.rect = _mix(flyer.rect, goal, ease)
-            flyer.opacity += ((255 if chosen else IDLE_OPACITY) - flyer.opacity) * ease
+            flyer.opacity += (shade - flyer.opacity) * ease
             self._present(flyer)
 
-    def land(self, hwnd: int = 0) -> bool:
+    def land(self, hwnd: int = 0, homes: Optional[dict[int, Optional[Rect]]] = None) -> bool:
         """Send windows home: just ``hwnd``, or all of them on a cancel.
+
+        ``homes`` says where the real windows are about to be, for the ones
+        being moved at this moment; None there means it is going away.
 
         False when there is nothing to animate and the caller should simply
         hide everything.
@@ -419,6 +434,7 @@ class Orbit:
         for flyer in self._flyers.values():
             flyer.start, flyer.start_opacity = flyer.rect, flyer.opacity
         self._landing_on = hwnd
+        self._homes = dict(homes or {})
         self._land_at = time.perf_counter()
         # Layered only now: the last frames fade the whole sheet away, so the
         # real window is revealed under its double instead of popping in.
@@ -436,7 +452,8 @@ class Orbit:
             return False
         eased = 1.0 - (1.0 - t) ** 3
         for flyer in self._flyers.values():
-            home = self._home(flyer.item.hwnd)
+            hwnd = flyer.item.hwnd
+            home = self._homes[hwnd] if hwnd in self._homes else self._home(hwnd)
             if self._landing_on and flyer.item.hwnd != self._landing_on:
                 flyer.opacity = flyer.start_opacity * (1.0 - min(1.0, t * 1.8))
             elif home is None:

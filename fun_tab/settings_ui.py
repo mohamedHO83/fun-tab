@@ -19,7 +19,7 @@ import threading
 from dataclasses import dataclass, replace
 from typing import Any
 
-from . import __version__, widgets
+from . import __version__, widgets, workspaces
 from .config import Config, Theme, config_path
 
 PANEL_W = 420  # preview width at 100% scaling, until the window is laid out
@@ -52,6 +52,7 @@ PAGES: dict[str, tuple[str, str]] = {
     "Background": ("\ue91b", "What sits behind the wheel while it is open."),
     "Windows": ("\ue7c4", "How your open windows are shown and closed."),
     "Apps": ("\ue71d", "Which apps get a slice, and where."),
+    "Workspaces": ("\ue8a9", "Sets of windows you can bring back with one flick."),
     "Aiming": ("\ue8b0", "Ways to pick a window."),
     "Shortcuts": ("\ue765", "How the wheel opens, and when it stays out of the way."),
     "Screens": ("\ue7f4", "Size and picture spot for each monitor."),
@@ -225,6 +226,29 @@ SETTINGS: tuple[Setting, ...] = (
         section="Slices",
     ),
     Setting(
+        "workspaces",
+        "Show workspaces on the wheel",
+        "check",
+        "Workspaces",
+        hint="A slice at the bottom. Push past it to pick a layout or save this one.",
+        section="Bringing one back",
+    ),
+    Setting(
+        "workspace_minimize_others",
+        "Minimise the other windows",
+        "check",
+        "Workspaces",
+        hint="Go back, on the same slice, undoes it.",
+        section="Bringing one back",
+    ),
+    Setting(
+        "workspace_launch",
+        "Start apps that are closed",
+        "check",
+        "Workspaces",
+        section="Bringing one back",
+    ),
+    Setting(
         "aim_needle",
         "Show the needle that points where you are aiming",
         "check",
@@ -246,6 +270,22 @@ SETTINGS: tuple[Setting, ...] = (
         "Aiming",
         hint="Overshoot a slice and its windows fan out further out. Pull back for apps again.",
         section="With the mouse",
+    ),
+    Setting(
+        "action_ring",
+        "Show what an app can do",
+        "check",
+        "Aiming",
+        hint="Right-click, press Ctrl+Space, or push past an app and hold still: "
+        "mute, new tab, recent files and more.",
+        section="Actions",
+    ),
+    Setting(
+        "action_recent",
+        "Offer files opened lately",
+        "check",
+        "Aiming",
+        section="Actions",
     ),
     Setting("search_enabled", "Type letters to filter the list", "check", "Aiming", section="With the keyboard"),
     Setting(
@@ -465,6 +505,7 @@ def blocked(key: str, values: dict[str, Any]) -> str:
         "close_key_enabled",
         "close_confirm",
         "title_privacy",
+        "action_recent",
         "check_for_updates",
         "dim_veil",
     }:
@@ -485,6 +526,13 @@ def blocked(key: str, values: dict[str, Any]) -> str:
         return "Closing from the wheel is off."
     if key == "launcher_enabled" and not values.get("search_enabled"):
         return "Needs typing to filter the list."
+    if key == "action_recent":
+        if values.get("title_privacy") == "app" or values.get("privacy_mode"):
+            return "File names are hidden along with window titles."
+        if not values.get("action_ring"):
+            return "The action ring is off."
+    if key in {"workspace_launch", "workspace_minimize_others"} and not values.get("workspaces"):
+        return "Workspaces are off."
     if key == "group_pips" and not values.get("group_by_app"):
         return "Every window already has its own slice."
     return ""
@@ -516,6 +564,8 @@ def cheatsheet(cfg: Config) -> list[tuple[str, str]]:
         rows.append(("A–Z", found))
     if cfg.digit_jump:
         rows.append(("1–9", "Jump to a slice"))
+    if cfg.action_ring:
+        rows.append(("Right-click", "Actions for a window"))
     rows.append(("Ctrl + ← →", "Snap the window you pick"))
     if cfg.close_key_enabled:
         rows.append(("Del", "Close a window"))
@@ -525,7 +575,9 @@ def cheatsheet(cfg: Config) -> list[tuple[str, str]]:
 class SettingsWindow:
     """Sidebar, one page of settings, and the wheel they describe."""
 
-    def __init__(self, cfg: Config, scene, dpi: int = 96) -> None:
+    def __init__(
+        self, cfg: Config, scene, dpi: int = 96, *, workspaces_on_disk: bool = True
+    ) -> None:
         import tkinter as tk
 
         self.tk = tk
@@ -536,6 +588,7 @@ class SettingsWindow:
         self._exclude_exes = list(cfg.exclude_exes)
         self._pinned_slots = [dict(slot) for slot in cfg.slots]
         self._overrides = copy.deepcopy(cfg.monitor_overrides)
+        self._saved_workspaces = workspaces.load() if workspaces_on_disk else []
 
         self.root = tk.Tk()
         self.root.withdraw()  # shown once it is painted, not while it is built
@@ -555,6 +608,7 @@ class SettingsWindow:
         self._autostart_was = bool(self._autostart.get())
         self._query = tk.StringVar(self.root)
         self._load(cfg)
+        self._reset_workspace_rows()
 
         self.page_name = GROUPS[0]
         self._frame = None
@@ -804,6 +858,8 @@ class SettingsWindow:
             if self.page_name == "Apps":
                 self._build_pins(body)
                 self._build_hidden(body)
+            if self.page_name == "Workspaces":
+                self._build_workspaces(body)
             if self.page_name == "Screens":
                 self._build_screens(body)
             self._pages[self.page_name] = (self._page, self._rows)
@@ -1014,6 +1070,100 @@ class SettingsWindow:
         for index, slot in enumerate(self._pinned_slots):
             slot["index"] = index
 
+    # -- workspaces --------------------------------------------------------
+    #
+    # Edited as (workspace, name) pairs and written on Save. The wheel may save
+    # another one while this window is open, so saving applies the renames and
+    # removals to whatever the file holds then, rather than replacing it.
+
+    def _build_workspaces(self, parent) -> None:
+        from PIL import ImageTk
+
+        tk, px, kit = self.tk, self.px, self.kit
+        p = kit.palette
+        page = parent["background"]
+        self._heading(parent, "Saved")
+        self._hint(
+            parent,
+            "To save one, arrange your windows, open the wheel, push past the "
+            "workspaces slice at the bottom and choose Save this layout.",
+        )
+        theme = Theme.build(self.collect())
+        self._maps: list = []
+        for workspace, name in self._workspace_rows:
+            row = tk.Frame(parent, background=page)
+            row.grid(sticky="ew")
+            row.columnconfigure(1, weight=1)
+            art = workspaces.draw_map(theme, workspace.spots, px(208), px(128)).resize(
+                (px(104), px(64))
+            )
+            picture = ImageTk.PhotoImage(art, master=self.root)
+            self._maps.append(picture)
+            tk.Label(row, image=picture, background=page, borderwidth=0).grid(
+                row=0, column=0, rowspan=2, padx=(0, px(14)), pady=px(8)
+            )
+            tk.Entry(
+                row,
+                textvariable=name,
+                font=kit.font(13.5),
+                relief="flat",
+                borderwidth=0,
+                highlightthickness=1,
+                highlightbackground=widgets.hex_of(p.line),
+                highlightcolor=widgets.hex_of(p.accent),
+                background=widgets.hex_of(p.raised),
+                foreground=widgets.hex_of(p.text),
+                insertbackground=widgets.hex_of(p.text),
+                selectbackground=widgets.hex_of(p.accent),
+                selectforeground=widgets.hex_of(p.on_accent),
+            ).grid(row=0, column=1, sticky="sew", ipady=px(4))
+            apps = ", ".join(dict.fromkeys(s.label or s.exe for s in workspace.spots))
+            label = self._label(row, apps, 12, p.dim)
+            label.grid(row=1, column=1, sticky="new", pady=(px(4), 0))
+            label.bind(
+                "<Configure>", lambda e, t=label: t.configure(wraplength=max(80, e.width - 4))
+            )
+            widgets.Button(
+                kit, row, "Delete", lambda gone=workspace.id: self._delete_workspace(gone)
+            ).grid(row=0, column=2, rowspan=2, padx=(px(14), 0))
+            tk.Frame(row, height=1, background=widgets.hex_of(p.line)).grid(
+                row=2, column=0, columnspan=3, sticky="ew"
+            )
+        if not self._workspace_rows:
+            self._label(parent, "Nothing saved yet.", 13, p.dim).grid(sticky="w", pady=px(8))
+
+    def _delete_workspace(self, gone: str) -> None:
+        self._workspace_rows = [r for r in self._workspace_rows if r[0].id != gone]
+        self._changed_list()
+
+    def _reset_workspace_rows(self) -> None:
+        self._workspace_rows = []
+        for workspace in self._saved_workspaces:
+            name = self.tk.StringVar(self.root, workspace.name)
+            name.trace_add("write", lambda *_a: self._refresh())
+            self._workspace_rows.append((workspace, name))
+
+    def _workspaces_changed(self) -> bool:
+        before = [(ws.id, ws.name) for ws in self._saved_workspaces]
+        return before != [(ws.id, var.get().strip() or ws.name) for ws, var in self._workspace_rows]
+
+    def _save_workspaces(self) -> bool:
+        if not self._workspaces_changed():
+            return True
+        names = {ws.id: var.get().strip()[:48] for ws, var in self._workspace_rows}
+        gone = {ws.id for ws in self._saved_workspaces} - set(names)
+        now = [
+            replace(ws, name=names.get(ws.id) or ws.name)
+            for ws in workspaces.load()
+            if ws.id not in gone
+        ]
+        if not workspaces.save(now):
+            return False
+        self._saved_workspaces = now
+        self._reset_workspace_rows()
+        self._forget_pages()
+        return True
+
     # -- one page per screen -----------------------------------------------
 
     def _build_screens(self, parent) -> None:
@@ -1106,7 +1256,7 @@ class SettingsWindow:
     @property
     def dirty(self) -> bool:
         """Whether saving now would change anything."""
-        if bool(self._autostart.get()) != self._autostart_was:
+        if bool(self._autostart.get()) != self._autostart_was or self._workspaces_changed():
             return True
         before = replace(self.cfg)
         before.clamp()
@@ -1243,6 +1393,7 @@ class SettingsWindow:
 
     def on_discard(self) -> None:
         self._load(self.cfg)
+        self._reset_workspace_rows()
         self._autostart.set(self._autostart_was)
         self._forget_pages()
         self._show_current_page()
@@ -1250,9 +1401,11 @@ class SettingsWindow:
 
     def on_save(self) -> None:
         cfg = self.collect()
-        if not cfg.save():
-            self._say(f"Could not write {config_path()}", bad=True)
+        if not cfg.save() or not self._save_workspaces():
+            self._say(f"Could not write to {config_path().parent}", bad=True)
             return
+        if self.page_name == "Workspaces":
+            self._show_current_page()
         _set_autostart(bool(self._autostart.get()))
         self._autostart_was = bool(self._autostart.get())
         self.cfg = cfg
@@ -1685,7 +1838,7 @@ def main() -> int:
         return 1
 
     cfg = Config() if screenshot else Config.load()
-    window = SettingsWindow(cfg, scene, dpi=dpi)
+    window = SettingsWindow(cfg, scene, dpi=dpi, workspaces_on_disk=not screenshot)
     if screenshot:
         return _save_screenshot(window, screenshot)
     window.run()

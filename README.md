@@ -62,7 +62,9 @@ Everything below works while Alt is held. Release Alt to switch.
 | **`** | Step through the windows of the selected app, in the outer band |
 | **Enter**, **Space**, **left click** | Switch to the selection (a click anywhere counts) |
 | **Enter on a pinned app that isn't running** | Starts it |
-| **Right click a slice** | Hide this app, pin, close, or minimise |
+| **Right click**, **Ctrl+Space**, **menu key** | Open the action ring for the selected window: mute, new tab, recent files, keep on top, next screen, pin, hide, close and more. Point at one and let go, or press its number |
+| **Push past an app and hold still** | Opens the same ring. Nothing is picked until you move onto an action, so letting go still just switches |
+| **Workspaces slice** (bottom) | Push past it to bring back a saved layout, go back to the one before, or save this one |
 | **Delete**, **Ctrl+W**, **Ctrl+Q**, **middle click** | Close the selected window, keep the wheel open |
 | **Ctrl+Z** | Reopen whichever app you just closed |
 | **Ctrl+M** | Minimise the selected window |
@@ -71,6 +73,12 @@ Everything below works while Alt is held. Release Alt to switch.
 | **Esc** | Clear the filter, or cancel if there is no filter |
 
 Windows are ordered most-recently-used first, so Alt+Tab always lands on the app you came from and Alt+Tab+Tab lands on the one before it. With **one slice per application** (on by default) that second step is the previous *app*, not another window of the same one. Press `` ` `` to step through that app's windows; typing a filter expands matches so you can pick a specific title.
+
+## Workspaces
+
+A workspace is a set of apps and where each one sits. Arrange your windows, push past the workspaces slice at the bottom of the wheel and choose **Save this layout**. Pointing at a saved one flies your live windows to where they would go; letting go puts them there, starts the apps that are closed and minimises the rest. **Go back** returns to the layout you had. Typing a workspace's name finds it too.
+
+Saving again with exactly the same apps open updates that workspace. Rename or delete them on the **Workspaces** page in Settings. They are kept in `workspaces.json` next to `config.json`, as app names and positions: window titles are never written down, and a window's contents (which tabs, which document) are up to the app that reopens.
 
 Slices are grouped by the same identity the taskbar uses (AppUserModelID), not by executable, so two Chrome profiles are two slices exactly as they are two taskbar buttons. Apps that declare no identity of their own - most plain Win32 ones - fall back to the executable.
 
@@ -191,6 +199,12 @@ Everything still lives in `%APPDATA%\fun-tab\config.json`, written with defaults
 | `subring` | `true` | Reach past the ring to fan out the aimed app's windows |
 | `subring_enter`, `subring_exit` | `1.30`, `1.12` | Multiples of `outer_radius` at which the fan opens and closes. Different on purpose: one threshold chatters |
 | `subring_min_degrees` | `12` | Floor on a fan entry's width, so a crowded wheel still gives flickable targets |
+| `action_ring` | `true` | What an app can do, on an outer band: right click, Ctrl+Space, or hold still past an app |
+| `action_dwell` | `0.5` | Seconds to hold still before the ring opens by itself; `0` never does |
+| `action_recent` | `true` | Offer files opened lately in the action ring. Off under privacy mode |
+| `workspaces` | `true` | The workspaces slice at the bottom of the wheel |
+| `workspace_minimize_others` | `true` | Minimise windows that are not part of the workspace |
+| `workspace_launch` | `true` | Start a workspace's apps when they are closed |
 | `subring_new_window` | `true` | Offer "new window" as the last fan entry of a pinned app |
 | `launcher_enabled` | `true` | When no open window matches a search, offer Start menu apps to launch. Classic desktop shortcuts only; Store apps are not listed |
 | `search_enabled`, `digit_jump`, `close_key_enabled` | `true` | Turn off the typing, number and close bindings |

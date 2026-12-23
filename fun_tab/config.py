@@ -179,6 +179,20 @@ class Config:
     # Offer "new window" as the last fan entry.
     subring_new_window: bool = True
 
+    # --- action ring ------------------------------------------------------
+    # What an app can do, fanned out where its windows would be: right-click a
+    # slice, press Ctrl+Space, or push past an app with one window and hold
+    # still for `action_dwell` seconds (0 = never by holding still).
+    action_ring: bool = True
+    action_dwell: float = 0.5
+    action_recent: bool = True  # offer files opened lately
+
+    # --- workspaces -------------------------------------------------------
+    # Saved layouts live in workspaces.json next to this file.
+    workspaces: bool = True
+    workspace_minimize_others: bool = True
+    workspace_launch: bool = True  # start the apps that are closed
+
     # One toggle that forces the privacy preset (see privacy.apply_privacy_bundle).
     privacy_mode: bool = False
 
@@ -358,6 +372,7 @@ class Config:
         self.subring_enter = _clampf(self.subring_enter, 1.05, 3.0)
         # Enter must sit outside exit or the transition has no memory left.
         self.subring_exit = _clampf(self.subring_exit, 1.0, self.subring_enter - 0.05)
+        self.action_dwell = _clampf(self.action_dwell, 0.0, 5.0)
         self.subring_min_degrees = _clampf(self.subring_min_degrees, 4.0, 60.0)
         self.exclude_exes = _normalize_exe_names(self.exclude_exes)
         self.pinned_exes = _normalize_exe_names(self.pinned_exes)

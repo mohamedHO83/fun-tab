@@ -58,6 +58,7 @@ def apply_privacy_bundle(cfg) -> None:
     cfg.close_key_enabled = False
     cfg.title_privacy = "app"
     cfg.check_for_updates = False
+    cfg.action_recent = False
     cfg.dim_veil = 100
     if cfg.backdrop == "blur":
         cfg.backdrop = "dim"

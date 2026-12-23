@@ -34,7 +34,13 @@ from .config import mix as _mix
 from .gdi import LayeredSurface, ScreenGrabber
 from .orbit import Item, Orbit
 from .wheel import RingLayout, WheelLayout, build_fan, build_wheel, pie_points
-from .windows_enum import AppWindow, capture_thumbnail, group_key, present_windows
+from .windows_enum import (
+    AppWindow,
+    capture_thumbnail,
+    group_key,
+    present_windows,
+)
+from .workspaces import draw_map
 
 RENDER_SCALE = 2
 PREVIEW_FADE = 0.13
@@ -48,6 +54,17 @@ AIM_STEP = math.radians(1.5)
 FAN_INNER = 1.07
 FAN_OUTER = 1.34
 
+# The action ring and the workspace fan hold things to be told apart by a small
+# drawing, so their entries are wider than a window's numeral and may spread
+# further round.
+ACTION_DEGREES = 15.0
+WORKSPACE_DEGREES = 26.0
+WIDE_FAN_DEGREES = 190.0
+
+ICON_FONTS = (
+    r"C:\Windows\Fonts\SegoeIcons.ttf",
+    r"C:\Windows\Fonts\segmdl2.ttf",
+)
 TITLE_FONTS = (
     r"C:\Windows\Fonts\seguisb.ttf",
     r"C:\Windows\Fonts\segoeui.ttf",
@@ -440,6 +457,21 @@ class Overlay:
         self._origin_shown: tuple = ()
         self._origin_cache: dict[tuple, Image.Image] = {}
 
+        # Supplied by the app; a bare overlay has neither workspaces nor actions.
+        self.workspace_entries: Optional[Callable[[list[AppWindow]], list[AppWindow]]] = None
+        self.actions_for: Optional[Callable[[AppWindow], list[AppWindow]]] = None
+        self.plan_for: Optional[Callable[[AppWindow, list[AppWindow]], dict]] = None
+        self._fan_kind = "windows"  # or "actions" / "workspaces"
+        self._fan_target: Optional[AppWindow] = None  # what the actions are about
+        self._aim_literal = False
+        self._fan_pinned = False  # opened by a click or key: pulling back keeps it
+        self._fan_from: Optional[tuple[int, int]] = None  # pointer when it opened
+        self._aim_reach = 0.0
+        self._aim_still_since = 0.0
+        self._notice_until = 0.0
+        self._plan_key: object = None
+        self._workspace_icon: Optional[Image.Image] = None
+
         self._apply_metrics(96)
 
     # -- properties --------------------------------------------------------
@@ -481,7 +513,10 @@ class Overlay:
         """
         if self._expanded is not None and self._fan_apps:
             index = min(self._fan_selected, len(self._fan_apps) - 1)
-            return self._fan_apps[index]
+            if index >= 0:
+                return self._fan_apps[index]
+            if self._fan_target is not None:
+                return self._fan_target  # the ring is open but nothing is picked
         if self._apps and 0 <= self._selected < len(self._apps):
             return self._apps[self._selected]
         return None
@@ -678,7 +713,9 @@ class Overlay:
             if msg == w.WM_NCHITTEST:
                 return w.HTCLIENT
             if msg == w.WM_RBUTTONUP and self._visible and self._on_cancel:
-                self._on_cancel()
+                # As with a left click, anywhere means the slice being aimed at.
+                if not self.toggle_actions():
+                    self._on_cancel()
                 return 0
             if msg == w.WM_LBUTTONUP and self._visible and self._on_commit:
                 # The cursor is usually nowhere near the ring it is aiming at,
@@ -710,8 +747,14 @@ class Overlay:
                 return 0
             if msg == w.WM_RBUTTONUP:
                 x, y = _lparam_point(lparam)
+                if self._expanded is not None and self.toggle_actions():
+                    return 0  # about the window the fan is pointing at
                 if self._layers and self._point_on_wheel(x, y):
                     hit = self._layers.layout.aim(x, y)
+                    if hit is not None and self.cfg.action_ring and self.actions_for:
+                        self.select(hit, from_mouse=True)
+                        if self.toggle_actions():
+                            return 0
                     if hit is not None:
                         self.select(hit)
                         if self._on_context:
@@ -770,7 +813,8 @@ class Overlay:
         # The fan is drawn outside the ring, so the canvas has to leave room for
         # it on all four sides — the lane sits at the bottom, so its fan lands
         # exactly where the label used to start.
-        self.fan_r = int(round(self.outer_r * (FAN_OUTER if cfg.subring else 1.0)))
+        fans = cfg.subring or cfg.action_ring or cfg.workspaces
+        self.fan_r = int(round(self.outer_r * (FAN_OUTER if fans else 1.0)))
         fan_pad = max(0, self.fan_r - self.outer_r)
         self.margin = int(round(30 * scale)) + fan_pad
         self.label_h = int(round((96 if cfg.show_hints else 92) * scale))
@@ -869,6 +913,8 @@ class Overlay:
         self._sticky = sticky
         self._query = ""
         self._query_matched = True
+        self._plan_key = None
+        self._aim_reach = 0.0
         self._collapse_fan()
         # Opening again answers the launching card's question, and with previews
         # off nothing else would ever take that surface back.
@@ -977,8 +1023,13 @@ class Overlay:
         """One window per slice; the open fan shows the one being pointed at."""
         layout = self._layout_1x()
         items = []
+        planned = dict(self._orbit.plan)
         for index, app in enumerate(self._apps):
             geom = layout.slice_for(index)
+            for peer in app.peer_hwnds if planned else ():
+                # A workspace places every window, not just the one on show.
+                if peer != app.hwnd and peer in planned and geom is not None:
+                    items.append(Item(1000 + len(items), peer, geom.mid, peer))
             if index == self._expanded:
                 app = self.selected_app() or app
                 if not app.hwnd:
@@ -1018,8 +1069,12 @@ class Overlay:
         self._mirror.close()
         self._backdrop_plate = None
 
-    def hide(self, land_on: int = 0) -> None:
-        """Take the wheel down. ``land_on`` is the window being switched to."""
+    def hide(self, land_on: int = 0, homes: Optional[dict] = None) -> None:
+        """Take the wheel down. ``land_on`` is the window being switched to.
+
+        ``homes`` maps windows that are being moved to where they are going,
+        as screen rectangles, or to None when they are being minimised.
+        """
         if not self._visible:
             return
         self._visible = False
@@ -1028,7 +1083,12 @@ class Overlay:
         flags = w.SWP_HIDEWINDOW | w.SWP_NOMOVE | w.SWP_NOSIZE | w.SWP_NOACTIVATE
         for hwnd in (self.hwnd, self._preview_hwnd, self._origin_hwnd):
             w.user32.SetWindowPos(hwnd, w.HWND_TOPMOST, 0, 0, 0, 0, flags)
-        if not self._orbit.land(land_on):
+        left, top = self._monitor[:2]
+        local = {
+            hwnd: rect and (rect[0] - left, rect[1] - top, rect[2] - left, rect[3] - top)
+            for hwnd, rect in (homes or {}).items()
+        }
+        if not self._orbit.land(land_on, local):
             self._end_landing()
         self._apps = []
         self._all_apps = []
@@ -1063,11 +1123,12 @@ class Overlay:
     # already its own layered surface, already positioned — stays behind to say
     # so, and is dismissed by the real foreground event rather than a timer.
 
-    def show_launching(self, app: AppWindow) -> None:
-        if not self.cfg.preview_enabled or not self._preview_hwnd:
+    def show_launching(self, app: AppWindow, card: Optional[Image.Image] = None) -> None:
+        if not self._preview_hwnd or (card is None and not self.cfg.preview_enabled):
             return
         self._launching = app
-        card = self._launch_card(app)
+        self._notice_until = 0.0
+        card = card or self._launch_card(app)
         if not self._preview.ensure(*card.size):
             return
         self._preview.write(card)
@@ -1083,10 +1144,26 @@ class Overlay:
             w.SWP_SHOWWINDOW | w.SWP_NOACTIVATE | w.SWP_NOMOVE | w.SWP_NOSIZE,
         )
 
+    def show_notice(self, app: AppWindow, headline: str, note: str, seconds: float = 2.2) -> None:
+        """A card that says something was done, for actions with nothing to see."""
+        if not self._preview_hwnd:
+            return
+        self.show_launching(app, self._status_card(app, headline, note))
+        self._notice_until = time.perf_counter() + seconds
+
+    @property
+    def has_notice(self) -> bool:
+        return bool(self._notice_until)
+
+    def pump_notice(self) -> None:
+        if self._notice_until and time.perf_counter() >= self._notice_until:
+            self.hide_launching()
+
     def hide_launching(self) -> None:
         if self._launching is None:
             return
         self._launching = None
+        self._notice_until = 0.0
         self._card_key = ()
         w.user32.SetWindowPos(
             self._preview_hwnd,
@@ -1236,6 +1313,8 @@ class Overlay:
         if not (0 <= index < len(self._apps)):
             return []
         app = self._apps[index]
+        if app.action == "workspaces":
+            return self.workspace_entries(self._all_apps) if self.workspace_entries else []
         if app.is_dead:
             return [replace(app, title="New window")]
 
@@ -1258,6 +1337,10 @@ class Overlay:
             return True
         self._expanded = index
         self._fan_apps = entries
+        self._fan_kind = "workspaces" if self._apps[index].action else "windows"
+        self._fan_pinned = False
+        self._fan_target = None
+        self._fan_from = None
         self._fan_layout = None
         self._fan_dirty(index)
         # Opens on the window that is already the slice's face, so the fan
@@ -1275,9 +1358,153 @@ class Overlay:
         was = self._expanded
         self._expanded = None
         self._fan_apps = []
+        self._fan_kind = "windows"
+        self._fan_pinned = False
+        self._fan_target = None
+        self._fan_from = None
         self._fan_layout = None
         self._fan_selected = 0
         self._fan_dirty(was)
+
+    # -- action ring and workspaces ------------------------------------------
+    #
+    # Both are fans like any other, with entries that do something instead of
+    # naming a window. The difference that matters is that nothing is chosen
+    # when the action ring opens: letting go then still just switches, so an
+    # app opened by accident costs nothing.
+
+    @property
+    def fan_kind(self) -> str:
+        """"windows", "actions" or "workspaces" — or "" when no fan is open."""
+        return self._fan_kind if self._expanded is not None else ""
+
+    def open_actions(self, *, pinned: bool = True) -> bool:
+        """Fan out what can be done with the window being pointed at."""
+        target = self.selected_app()
+        if not self.cfg.action_ring or self.actions_for is None or target is None:
+            return False
+        if target.action or not self._layers:
+            return False
+        entries = self.actions_for(target)
+        if not entries:
+            return False
+        self._expanded = self._selected
+        self._fan_apps = entries
+        self._fan_kind = "actions"
+        self._fan_pinned = pinned
+        self._fan_target = target
+        self._fan_from = self._last_cursor
+        self._fan_layout = None
+        self._fan_selected = -1
+        self._fan_dirty(self._selected)
+        return True
+
+    def toggle_actions(self) -> bool:
+        """Right-click or Ctrl+Space. False if there is no ring to show."""
+        if self.fan_kind == "actions":
+            self._collapse_fan()
+            return True
+        return self.open_actions()
+
+    def open_workspaces(self) -> bool:
+        """Keep the wheel up with the saved workspaces fanned out."""
+        if self._expanded is None and not self._enter_fan(self._selected):
+            return False
+        self._sticky = True
+        self._fan_pinned = True
+        self._fan_from = self._last_cursor
+        return True
+
+    def close_ring(self) -> bool:
+        """Esc: back out of an action ring first, and only then of the wheel."""
+        if self.fan_kind != "actions":
+            return False
+        self._collapse_fan()
+        return True
+
+    def fan_jump(self, number: int) -> bool:
+        """1-9 while a ring of actions or workspaces is open."""
+        index = (number - 1) if number > 0 else 9
+        if self.fan_kind not in ("actions", "workspaces") or index >= len(self._fan_apps):
+            return False
+        self._fan_selected = index
+        self._fan_dirty(self._expanded)
+        return True
+
+    def _aim_wide_fan(self, layout: RingLayout, x: float, y: float, reach: float) -> None:
+        """Point at an action or a workspace; pulling back points at none."""
+        if self._fan_from is not None and self._last_cursor is not None:
+            moved = math.dist(self._fan_from, self._last_cursor)
+            if moved < self._mouse_slop * 2:
+                return  # it opened under a resting pointer, which is not a pick
+            self._fan_from = None
+        near = layout.outer_r if self._aim_literal else layout.inner_r
+        fan = self._fan_geometry()
+        picked = fan.aim(x, y, min_r=0.0) if fan is not None and reach >= near else None
+        self._pick_in_fan(-1 if picked is None else picked)
+
+    def _pick_in_fan(self, index: int) -> None:
+        if index == self._fan_selected:
+            return
+        self._fan_selected = index
+        self._fan_dirty(self._expanded)
+        target = self.selected_app()
+        if target is not None and target.hwnd:
+            self._request_preview(target.hwnd, urgent=True)
+
+    def _maybe_dwell(self, now: float) -> None:
+        """Pushed past an app and holding still: offer what it can do."""
+        wait = self.cfg.action_dwell
+        if not wait or self._expanded is not None or self._aim_angle is None or not self._layers:
+            return
+        if self._aim_reach < self._layers.layout.outer_r * self.cfg.subring_enter:
+            return
+        if now - self._aim_still_since >= wait:
+            self._aim_still_since = math.inf  # once per rest, or Esc would reopen it
+            self.open_actions(pinned=False)
+
+    def _update_plan(self) -> None:
+        """Send the flying windows where the workspace pointed at would put them."""
+        app = self.selected_app()
+        key = app.value if app is not None and app.action == "workspace" else None
+        if key == self._plan_key:
+            return
+        self._plan_key = key
+        plan = self.plan_for(app, self._all_apps) if key is not None and self.plan_for else {}
+        left, top, right, bottom = self._monitor
+        self._orbit.plan = {
+            hwnd: (rect[0] - left, rect[1] - top, rect[2] - left, rect[3] - top)
+            for hwnd, rect in plan.items()
+            if rect[0] < right and rect[2] > left and rect[1] < bottom and rect[3] > top
+        }
+
+    @property
+    def workspace_icon(self) -> Image.Image:
+        if self._workspace_icon is None:
+            size, ss = 96, 4
+            art = Image.new("RGBA", (size * ss, size * ss), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(art)
+            for box, colour in (
+                ((8, 14, 50, 82), (74, 158, 255, 255)),
+                ((56, 14, 88, 44), (62, 207, 142, 255)),
+                ((56, 50, 88, 82), (255, 122, 69, 255)),
+            ):
+                draw.rounded_rectangle([v * ss for v in box], 7 * ss, fill=colour)
+            self._workspace_icon = art.resize((size, size), Image.Resampling.LANCZOS)
+        return self._workspace_icon
+
+    def _workspaces_slice(self) -> AppWindow:
+        """The slice everything saved lives behind."""
+        return AppWindow(
+            hwnd=0,
+            title="Workspaces",
+            class_name="",
+            pid=0,
+            icon=self.workspace_icon,
+            app_name="Workspaces",
+            action="workspaces",
+            slot=len(self.cfg.lane_slots()),
+        )
 
     def _fan_dirty(self, index: Optional[int]) -> None:
         """Invalidate what the fan feeds into.
@@ -1301,6 +1528,19 @@ class Overlay:
         if slice_geom is None:
             return None
         span = (slice_geom.start_cw - slice_geom.end_cw) % (2 * math.pi)
+        if self._fan_kind != "windows":
+            wide = WORKSPACE_DEGREES if self._fan_kind == "workspaces" else ACTION_DEGREES
+            return build_fan(
+                len(self._fan_apps),
+                ring.cx,
+                ring.cy,
+                self.outer_r * ss * FAN_OUTER,
+                self.outer_r * ss * FAN_INNER,
+                slice_geom.mid,
+                0.0,  # the entries' own size, however wide the slice is
+                min_deg=wide,
+                max_deg=WIDE_FAN_DEGREES,
+            )
         return build_fan(
             len(self._fan_apps),
             ring.cx,
@@ -1323,7 +1563,10 @@ class Overlay:
         count = len(self._fan_apps)
         if count < 1:
             return
-        self._fan_selected = (self._fan_selected + delta) % count
+        if self._fan_selected < 0:
+            self._fan_selected = 0 if delta > 0 else count - 1
+        else:
+            self._fan_selected = (self._fan_selected + delta) % count
         self._release_mouse()
         self._fan_dirty(self._expanded)
         target = self._fan_apps[self._fan_selected]
@@ -1348,6 +1591,8 @@ class Overlay:
             group_by_app=self._should_group(),
             slots=self.cfg.lane_slots(),
         )
+        if self.cfg.workspaces and self.workspace_entries is not None:
+            lane = [*lane, self._workspaces_slice()]
         self._lane_count = len(lane)
         return mru + lane
 
@@ -1449,6 +1694,12 @@ class Overlay:
             ranked.sort(key=lambda item: item[0])  # stable: recent first within a tier
             matches = [a for _tier, a in ranked]
             best = [a for tier, a in ranked if tier == ranked[0][0]]
+            if self.cfg.workspaces and self.workspace_entries is not None:
+                matches += [
+                    a
+                    for a in self.workspace_entries(self._all_apps)
+                    if a.action == "workspace" and a.matches_query(text)
+                ]
             if not matches and self.find_apps is not None and len(text.strip()) >= 2:
                 matches = self.find_apps(text)
 
@@ -1619,6 +1870,7 @@ class Overlay:
         if pos == self._last_cursor:
             return  # standing still is not an input
         self._last_cursor = pos
+        self._aim_still_since = time.perf_counter()
         self._aim_from(pos)
 
     def _aim_from(self, pos: tuple[int, int]) -> None:
@@ -1637,14 +1889,15 @@ class Overlay:
         layout = self._layers.layout
         ox, oy = self._wheel_origin
         canvas = (pos[0] - ox, pos[1] - oy)
-        if self._point_on_wheel(*canvas):
+        self._aim_literal = self._point_on_wheel(*canvas)
+        if self._aim_literal:
             # Actually on the ring: point at a slice and get that slice.
             vx, vy = canvas[0] - layout.cx, canvas[1] - layout.cy
         else:
             # Anywhere else, only the direction of the flick matters.
             vx, vy = dx, dy
         aim_x, aim_y = layout.cx + vx, layout.cy + vy
-        reach = math.hypot(vx, vy)
+        reach = self._aim_reach = math.hypot(vx, vy)
 
         hit = self._aim_radial(layout, aim_x, aim_y, reach)
 
@@ -1665,11 +1918,27 @@ class Overlay:
         sub-ring is; the cost is that the boundary needs memory, because a single
         threshold chatters as soon as the cursor rests near it.
         """
-        if not self.cfg.subring:
-            return layout.aim(x, y)
-
         enter = layout.outer_r * self.cfg.subring_enter
         exit_at = layout.outer_r * self.cfg.subring_exit
+
+        if self._fan_pinned:
+            self._aim_wide_fan(layout, x, y, reach)
+            return self._expanded
+
+        if self.fan_kind in ("actions", "workspaces"):
+            self._aim_wide_fan(layout, x, y, reach)
+            hit = layout.aim(x, y)
+            inside = reach < exit_at
+            # Reached by pushing, so swinging on to another app has to work.
+            if not inside and (self._fan_selected >= 0 or self._fan_from is not None):
+                return self._expanded
+            if inside or hit != self._expanded:
+                self._collapse_fan()
+            else:
+                return self._expanded
+
+        if not self.cfg.subring and not self.cfg.workspaces:
+            return layout.aim(x, y)
 
         if self._expanded is not None:
             if reach < exit_at:
@@ -1693,7 +1962,9 @@ class Overlay:
             # expanding before selecting would immediately undo itself.
             if hit != self._selected:
                 self.select(hit, from_mouse=True)
-            self._enter_fan(hit)
+            if (self.cfg.subring or self._apps[hit].action) and self._enter_fan(hit):
+                if self._fan_kind == "workspaces":
+                    self._aim_wide_fan(layout, x, y, reach)
         return hit
 
     # -- origin marker -----------------------------------------------------
@@ -1800,7 +2071,9 @@ class Overlay:
         self._drain_captures()
         now = time.perf_counter()
         self._poll_cursor()
+        self._maybe_dwell(now)
         if self._orbit.active:
+            self._update_plan()
             self._orbit.sync(self._orbit_items())
             self._orbit.tick(now, self._selected)
         if now - self._last_frame < self._min_dt:
@@ -1980,7 +2253,13 @@ class Overlay:
 
     def _frame_key(self) -> tuple:
         """Everything the finished bitmap depends on besides animation time."""
-        return (self._selected, self._expanded, self._fan_selected, len(self._fan_apps))
+        return (
+            self._selected,
+            self._expanded,
+            self._fan_selected,
+            len(self._fan_apps),
+            self._fan_kind,
+        )
 
     def _with_fan(self, frame: Image.Image) -> Image.Image:
         fan = self._fan_layer()
@@ -2042,7 +2321,7 @@ class Overlay:
             self._counts(),
             self._expanded,
             group_key(app),
-            tuple(a.hwnd for a in self._fan_apps),
+            tuple((a.hwnd, a.action, a.title, str(a.value)) for a in self._fan_apps),
             min(self._fan_selected, len(self._fan_apps) - 1),
         )
         cached = self._fan_cache.get(key)
@@ -2090,7 +2369,11 @@ class Overlay:
                 fill=alpha(theme.accent, 255) if current else theme.ring_edge,
                 width=stroke if current else max(1, stroke // 2),
             )
-            if entry.hwnd == 0:
+            if entry.action == "workspace":
+                self._draw_layout_map(sub, geom, x0, y0, inner, outer, ss, current, entry)
+            elif entry.glyph:
+                self._draw_glyph(draw, geom, x0, y0, inner, outer, ss, current, entry)
+            elif entry.hwnd == 0:
                 self._draw_plus(draw, geom, x0, y0, inner, outer, ss, current)
             else:
                 self._draw_fan_number(draw, geom, x0, y0, inner, outer, ss, current, entry)
@@ -2127,6 +2410,29 @@ class Overlay:
             colour = alpha(colour, 150)
         font = _font(TITLE_FONTS, 15 * self.s * ss)
         _centered(draw, str(geom.index + 1), px, py - 9 * self.s * ss, font, colour)
+
+    def _entry_centre(self, geom, x0, y0, inner, outer, ss) -> tuple[float, float]:
+        radius = (inner + outer) / 2
+        return (
+            self.wheel_cx * ss - x0 + math.cos(geom.mid) * radius,
+            self.wheel_cy * ss - y0 - math.sin(geom.mid) * radius,
+        )
+
+    def _draw_glyph(self, draw, geom, x0, y0, inner, outer, ss, current, entry) -> None:
+        px, py = self._entry_centre(geom, x0, y0, inner, outer, ss)
+        colour = self.theme.text if current else self.theme.text_dim
+        if entry.action == "close" and current:
+            colour = (255, 138, 128, 255) if self.theme.is_dark else (179, 38, 30, 255)
+        font = _font(ICON_FONTS, 17 * self.s * ss)
+        draw.text((px, py), entry.glyph, font=font, fill=colour, anchor="mm")
+
+    def _draw_layout_map(self, sub, geom, x0, y0, inner, outer, ss, current, entry) -> None:
+        """A tiny screen showing where this workspace puts its windows."""
+        px, py = self._entry_centre(geom, x0, y0, inner, outer, ss)
+        tall = int((outer - inner) * 0.72)
+        wide = int(tall * 1.6)
+        art = draw_map(self.theme, entry.value.spots, wide, tall, strong=current)
+        sub.alpha_composite(art, (max(0, int(px - wide / 2)), max(0, int(py - tall / 2))))
 
     def _draw_plus(
         self,
@@ -2614,6 +2920,14 @@ class Overlay:
         step = trigger_label(
             parse_hotkey(self.cfg.same_app_hotkey, fallback=alt_backtick())
         )
+        if self.fan_kind == "actions" and self._selected == self._expanded:
+            if fan_entry is not None and fan_entry.action:
+                return "let go to do it · pull back for none · Esc back"
+            return "point at an action · 1-9 · Esc back"
+        if app.action or (fan_entry is not None and fan_entry.action):
+            if fan_entry is None and app.action == "workspaces":
+                return f"{hotkey} · reach further out to choose · Esc cancel"
+            return f"{hotkey} · let go to bring it back · Esc cancel"
         if fan_entry is not None:
             if fan_entry.hwnd == 0:
                 return f"{hotkey} · launches a new window · Esc cancel"
@@ -2624,6 +2938,8 @@ class Overlay:
             return f"{hotkey} · reach further out for windows · Esc cancel"
         if app.group_count > 1:
             return f"{hotkey} · {step} next window · Esc cancel"
+        if self.cfg.action_ring and self.actions_for is not None:
+            return f"{hotkey} · type to search · right-click for actions"
         return f"{hotkey} · type to search · Esc cancel"
 
     def _slice_title(self, app: AppWindow) -> str:
@@ -2647,7 +2963,7 @@ class Overlay:
         # the slice sits, so re-ordering the wheel reuses every label.
         title = self._slice_title(app)
         fan_entry = None
-        if self._expanded == index and self._fan_apps:
+        if self._expanded == index and self._fan_apps and self._fan_selected >= 0:
             fan_entry = self._fan_apps[min(self._fan_selected, len(self._fan_apps) - 1)]
         key = (
             self._metrics_signature(),
@@ -2661,6 +2977,13 @@ class Overlay:
             fan_entry.hwnd if fan_entry is not None else -1,
             fan_entry.title if fan_entry is not None else "",
             self._fan_selected if fan_entry is not None else -1,
+            self.fan_kind,
+            app.action,
+            app.note,
+            fan_entry.action if fan_entry is not None else "",
+            fan_entry.note if fan_entry is not None else "",
+            self._fan_target.title if self._fan_target is not None else "",
+            self.cfg.action_ring,
             len(self._fan_apps),
             self._query,
             self._query_matched,
@@ -2696,7 +3019,19 @@ class Overlay:
         y = 14 * self.s * ss
         # In the fan the title band belongs to the window being pointed at; the
         # app name moves down to the subtitle, so both stay visible.
-        if fan_entry is not None and fan_entry.hwnd:
+        if app.action or (fan_entry is not None and fan_entry.action == "workspace"):
+            # Windows may be spread out behind this one, in any colour.
+            half = min(width / 2 - 2, 190 * self.s)
+            draw.rounded_rectangle(
+                (centre - half, 0, centre + half, min(height - 1, 68 * self.s)),
+                10 * self.s,
+                fill=alpha(theme.hub_fill, 225),
+            )
+        if fan_entry is not None and fan_entry.action:
+            headline = fan_entry.title
+        elif fan_entry is None and self._expanded == index and self._fan_target is not None:
+            headline = self._fan_target.label(title_privacy=self.cfg.title_privacy)
+        elif fan_entry is not None and fan_entry.hwnd:
             headline = fan_entry.label(title_privacy=self.cfg.title_privacy)
         elif fan_entry is not None:
             headline = f"New {title} window"
@@ -2709,7 +3044,11 @@ class Overlay:
         y += 22 * self.s * ss
         if self.cfg.show_subtitle:
             parts = []
-            if fan_entry is not None:
+            if fan_entry is not None and fan_entry.action:
+                parts.append(fan_entry.note or title)
+            elif app.action:
+                parts.append(app.note or "saved window layouts")
+            elif fan_entry is not None:
                 parts.append(title)
                 parts.append(f"{self._fan_selected + 1} of {len(self._fan_apps)}")
             else:
@@ -2994,8 +3333,10 @@ class Overlay:
 
         key = (
             app.hwnd,
+            app.action if not app.hwnd else "",
+            str(app.value) if not app.hwnd else "",
             self._thumb_stamp.get(app.hwnd, 0),
-            app.label(title_privacy=self.cfg.title_privacy),
+            "" if app.hwnd and app.action else app.label(title_privacy=self.cfg.title_privacy),
             self.preview_w,
             self.preview_h,
             self.cfg.title_privacy,
@@ -3003,7 +3344,11 @@ class Overlay:
         if force or key != self._card_key:
             self._card_key = key
             self._preview_t0 = now
-            if not app.hwnd:
+            if app.action == "workspace":
+                card = self._workspace_card(app)
+            elif app.action and not app.hwnd:
+                card = self._status_card(app, app.title, app.note)
+            elif not app.hwnd:
                 name = (app.app_name or app.exe_name or "This app").strip()
                 card = self._status_card(app, name, "not running · Enter to start it")
             else:
@@ -3048,6 +3393,19 @@ class Overlay:
         self._chrome_cache.clear()
         self._chrome_cache[key] = (frame, mask)
         return (frame, mask)
+
+    def _workspace_card(self, app: AppWindow) -> Image.Image:
+        frame, mask = self._card_chrome()
+        pw, ph, pad = self.preview_w, self.preview_h, self.preview_pad
+        inner = Image.new("RGBA", (pw, ph), alpha(self.theme.card_fill, 255))
+        tall = int(ph * 0.78)
+        wide = min(int(tall * 1.7), int(pw * 0.9))
+        inner.alpha_composite(draw_map(self.theme, app.value.spots, wide, tall), ((pw - wide) // 2, int(ph * 0.05)))
+        draw = ImageDraw.Draw(inner, "RGBA")
+        _centered(draw, app.note, pw / 2, ph - int(20 * self.s), self.f_hint, self.theme.text_dim)
+        img = frame.copy()
+        img.paste(inner, (pad, pad), mask)
+        return img
 
     def _build_card(self, app: AppWindow, fade: float = 1.0) -> Image.Image:
         """Chrome copy plus two blits.

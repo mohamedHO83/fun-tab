@@ -33,6 +33,7 @@ JUMP = "jump"
 FIRST = "first"
 LAST = "last"
 SAME_APP = "same_app"
+ACTIONS = "actions"  # open or close the ring of things to do with a window
 SNAP = "snap"  # Ctrl+arrow: switch to the window and place it
 PREPARE = "prepare"  # get the backdrop ready before the open lands
 
@@ -524,6 +525,12 @@ class AltTabHook:
             return True
         if vk == w.VK_END:
             self._emit(LAST)
+            return True
+
+        if vk == w.VK_APPS or (
+            vk == w.VK_SPACE and self._ctrl_held() and not self._hold_ctrl
+        ):
+            self._emit(ACTIONS)
             return True
 
         if vk == w.VK_RETURN:

@@ -7,7 +7,9 @@ import hashlib
 import sys
 import threading
 import time
+from dataclasses import replace
 
+from . import actions, workspaces
 from . import hook as hook_actions
 from . import win32_types as w
 from .config import Config, config_path
@@ -17,17 +19,23 @@ from .launcher import AppIndex
 from .mru import ForegroundTracker
 from .overlay import Overlay
 from .windows_enum import (
+    AppWindow,
     activate_window,
     close_window,
     enumerate_windows,
     foreground_hwnd,
+    frame_rect,
     launch_app,
     launch_target,
     minimize_window,
+    place_window,
     present_windows,
     snap_window,
     stock_icon,
+    window_is_elevated,
 )
+
+HWND_NOTOPMOST = -2
 
 # How long the launching card waits for the new window before giving up. Long
 # enough for a cold start off a slow disk, short enough not to look stuck.
@@ -88,6 +96,16 @@ class FunTabApp:
         # a one-deep memory, not a stack, overwritten by the next close.
         self._last_closed = None
         self._app_index = AppIndex()
+        self._extras = actions.Extras()
+        self._workspaces: list[workspaces.Workspace] = []
+        self._workspaces_stamp: tuple | None = None
+        # The layout from before the last restore, for "Go back".
+        self._before: workspaces.Workspace | None = None
+        self._screens: list[workspaces.Screen] = []
+        self._restorer = workspaces.Restorer(self._enumerate)
+        # A shortcut waiting for its window to have the keyboard and for the
+        # keys that held the wheel open to come up: (hwnd, chord, give up at).
+        self._keys_due: tuple[int, str, float] | None = None
         self._warm_at = 0.0  # when to refresh the render caches; 0 = not due
         # Set by a worker thread once a GitHub lookup confirms a newer release;
         # the message loop is what's allowed to touch the tray icon with it.
@@ -107,6 +125,10 @@ class FunTabApp:
             on_close=self._close_selected,
         )
 
+        self.overlay.workspace_entries = self._workspace_entries
+        self.overlay.plan_for = self._workspace_plan
+        self.overlay.actions_for = self._actions_for
+
         self.tracker.install(on_foreground=self._note_foreground)
 
         self.hook.is_open = lambda: self.overlay.visible
@@ -118,6 +140,10 @@ class FunTabApp:
         self.hook.install()
 
         self._prewarm()
+        if self.cfg.action_ring:
+            self._extras.refresh(
+                recent=self.cfg.action_recent and self.cfg.title_privacy != "app"
+            )
         self._start_tray()
         if self.cfg.search_enabled and self.cfg.launcher_enabled:
             self._app_index.refresh()
@@ -429,6 +455,9 @@ class FunTabApp:
             if self.overlay.visible:
                 return
             cfg = self.cfg
+            self._screens = []
+            if cfg.workspaces:
+                self._load_workspaces()
             apps = self._enumerate()
             lane, mru = present_windows(
                 apps, group_by_app=cfg.group_by_app, slots=cfg.lane_slots()
@@ -444,6 +473,8 @@ class FunTabApp:
                 apps, selected=selected, sticky=sticky, expand_fan=same_app
             )
         w.mask_modifier_release()
+        if cfg.action_ring:  # after the wheel is up, so it cannot slow it down
+            self._extras.refresh(recent=cfg.action_recent and cfg.title_privacy != "app")
         self._play_sound("open")
 
     @staticmethod
@@ -490,6 +521,24 @@ class FunTabApp:
             if app is not None and not app.hwnd and not self.overlay.query_matched:
                 app = None  # left over from an earlier search: do not start it
             left, top, _right, _bottom = self.overlay.monitor
+            if app is not None and app.action and not snap:
+                if app.action == "workspaces":
+                    # Chosen without saying which: keep the wheel up and ask.
+                    if self.overlay.open_workspaces():
+                        return
+                    app = None
+                else:
+                    everything = list(self.overlay._all_apps)
+                    if app.action == "workspace":
+                        homes = self._begin_restore(app.value, everything)
+                        self.overlay.hide(homes=homes)
+                        self._play_sound("commit")
+                    else:
+                        target = self.overlay.selected_slice()
+                        self.overlay.hide(land_on=app.hwnd if app.action == "keys" else 0)
+                        self._play_sound("commit")
+                        self._act(app, target, everything)
+                    return
             self.overlay.hide(land_on=app.hwnd if app is not None else 0)
         if app is None:
             return
@@ -504,6 +553,208 @@ class FunTabApp:
         # entry at the end of a fan. Launching a closed app is just the case
         # where that fan has one entry, so there is no separate launch path.
         self._launch(app)
+
+    # -- workspaces --------------------------------------------------------
+
+    def _load_workspaces(self) -> None:
+        """Reread the file if the settings window (or a person) changed it."""
+        path = workspaces.store_path()
+        try:
+            stat = path.stat()
+            stamp = (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            stamp = ()
+        if stamp != self._workspaces_stamp:
+            self._workspaces_stamp = stamp
+            self._workspaces = workspaces.load(path)
+
+    def _where(self) -> list:
+        if not self._screens:
+            self._screens = workspaces.screens()
+        return self._screens
+
+    def _workspace_entries(self, _apps: list) -> list:
+        """What the workspaces slice fans out into."""
+
+        def entry(action, title, note, glyph="", value=None):
+            return AppWindow(
+                hwnd=0,
+                title=title,
+                class_name="",
+                pid=0,
+                app_name=title,
+                icon=self.overlay.workspace_icon,
+                action=action,
+                note=note,
+                glyph=glyph,
+                value=value,
+            )
+
+        entries = []
+        if self._before is not None:
+            entries.append(
+                entry("workspace", "Go back", "the layout you had before", "\ue7a7", self._before)
+            )
+        for saved in self._workspaces:
+            count = len(saved.spots)
+            note = "1 window" if count == 1 else f"{count} windows"
+            entries.append(entry("workspace", saved.name, note, value=saved))
+        entries.append(
+            entry("workspace_save", "Save this layout", "every window as it is now", "\ue710")
+        )
+        return entries
+
+    def _workspace_plan(self, entry, apps: list) -> dict:
+        """Where each open window would go, as screen rectangles."""
+        where = self._where()
+        return {
+            app.hwnd: workspaces.target_rect(spot, where)
+            for spot, app in workspaces.match(entry.value.spots, apps, where)
+            if app is not None
+        }
+
+    @staticmethod
+    def _movable(apps: list) -> list:
+        """Everything but our own settings window."""
+        from .settings_ui import WINDOW_TITLE
+
+        return [a for a in apps if a.title != WINDOW_TITLE]
+
+    def _begin_restore(self, workspace, apps: list) -> dict:
+        """Start moving windows. Returns where each will be, for the landing."""
+        where = self._where()
+        apps = self._movable(apps)
+        going_back = workspace is self._before
+        now = workspaces.capture(apps, where)
+        pairs = workspaces.match(workspace.spots, apps, where)
+        homes = {
+            app.hwnd: workspaces.target_rect(spot, where)
+            for spot, app in pairs
+            if app is not None
+        }
+        others = []
+        if self.cfg.workspace_minimize_others:
+            others = [a.hwnd for a in apps if a.hwnd not in homes and not a.minimized]
+        self._before = workspaces.Workspace("before", "Go back", now) if now else None
+        self._restorer.start(
+            pairs,
+            where,
+            minimize=others,
+            launch=self.cfg.workspace_launch and not going_back,
+        )
+        workspaces.bring_forward(pairs)
+        return {**homes, **dict.fromkeys(others)}
+
+    def _save_workspace(self, entry, apps: list) -> None:
+        spots = workspaces.capture(self._movable(apps), self._where())
+        if not spots:
+            self.overlay.show_notice(entry, "Nothing to save", "open some windows first")
+            return
+        saved, workspace, updated = workspaces.save_layout(self._workspaces, spots)
+        if len(saved) > workspaces.MAX_WORKSPACES:
+            self.overlay.show_notice(
+                entry, "The wheel is full", "delete a workspace in Settings first"
+            )
+            return
+        for app in apps:
+            if app.icon is not None and app.exe_name:
+                stock_icon(app.exe_name.lower(), app.icon)
+        if not workspaces.save(saved):
+            self.overlay.show_notice(entry, "Could not save", "the file could not be written")
+            return
+        self._load_workspaces()
+        self.overlay.show_notice(
+            entry, "Updated" if updated else "Saved", workspace.name
+        )
+
+    # -- action ring -------------------------------------------------------
+
+    def _actions_for(self, app) -> list:
+        """The ring for a window, as fan entries."""
+        exe = app.exe_name.lower()
+        ring = actions.build(
+            app,
+            muted=self._extras.muted.get(exe),
+            recent=self._extras.recent.get(exe, ()),
+            topmost=actions.is_topmost(app.hwnd),
+            screens=len(self._where()),
+            can_close=self.cfg.close_key_enabled,
+        )
+        return [
+            replace(app, title=a.title, action=a.id, glyph=a.glyph, note="", value=a.value)
+            for a in ring
+        ]
+
+    def _act(self, entry, target, apps: list) -> None:
+        """Carry out the action that was let go on."""
+        kind, hwnd = entry.action, entry.hwnd
+        if kind == "workspace_save":
+            self._save_workspace(entry, apps)
+        elif kind in ("mute", "unmute"):
+            self._extras.set_muted(entry.exe_name.lower(), kind == "mute")
+            name = entry.app_name or entry.exe_name
+            self.overlay.show_notice(entry, "Muted" if kind == "mute" else "Unmuted", name)
+        elif kind == "media":
+            actions.media_command(hwnd, int(entry.value))
+        elif kind == "keys":
+            if activate_window(hwnd):
+                self.tracker.note(hwnd)
+                self._keys_due = (hwnd, str(entry.value), time.perf_counter() + 1.5)
+        elif kind == "file":
+            if not w.shell_execute(str(entry.value)):
+                self.overlay.show_notice(entry, "Could not open it", entry.title)
+        elif kind == "launch":
+            self._launch(replace(entry, action="", running=False))
+        elif kind in ("top", "untop"):
+            self._keep_on_top(hwnd, kind == "top")
+        elif kind == "screen":
+            self._to_next_screen(hwnd, bool(entry.maximized))
+        elif kind == "minimise":
+            minimize_window(hwnd)
+        elif kind == "close":
+            self._close(entry)
+        elif kind == "pin" and target is not None:
+            self._toggle_pin(target)
+        elif kind == "hide":
+            self._hide_app(entry)
+
+    def _keep_on_top(self, hwnd: int, on: bool) -> None:
+        if window_is_elevated(hwnd) or w.user32.IsHungAppWindow(hwnd):
+            return
+        flags = w.SWP_NOMOVE | w.SWP_NOSIZE | w.SWP_NOACTIVATE
+        w.user32.SetWindowPos(hwnd, w.HWND_TOPMOST if on else HWND_NOTOPMOST, 0, 0, 0, 0, flags)
+
+    def _to_next_screen(self, hwnd: int, maximized: bool) -> None:
+        """The same part of the next screen along, on the worker that may wait."""
+        where = self._where()
+        rect = frame_rect(hwnd)
+        if rect is None or len(where) < 2:
+            return
+        here = workspaces._screen_of(rect, where)
+        there = where[(where.index(here) + 1) % len(where)]
+        spot = workspaces.Spot(
+            exe="",
+            box=(0.0, 0.0, 1.0, 1.0) if maximized else workspaces.to_box(rect, here.work),
+            screen=there.name,
+            maximized=maximized,
+        )
+        threading.Thread(
+            target=place_window,
+            args=(hwnd, workspaces.target_rect(spot, where)),
+            kwargs={"maximize": maximized},
+            daemon=True,
+        ).start()
+
+    def _pump_keys(self) -> None:
+        """Send a waiting shortcut once it can only reach the right window."""
+        if self._keys_due is None:
+            return
+        hwnd, chord, give_up = self._keys_due
+        if time.perf_counter() > give_up or self.overlay.visible:
+            self._keys_due = None
+        elif foreground_hwnd() == hwnd and not actions.modifiers_down():
+            self._keys_due = None
+            actions.press(chord)
 
     def _play_sound(self, name: str) -> None:
         if not self.cfg.sound_enabled:
@@ -534,7 +785,7 @@ class FunTabApp:
         the card is up for exactly as long as the start-up actually takes.
         """
         self._warm_at = time.perf_counter() + 0.4
-        if self.overlay.launching is None:
+        if self.overlay.launching is None or self.overlay.has_notice:
             return
         if time.perf_counter() - self._launch_at < 0.15:
             return  # the launch's own shell activity, not the app arriving
@@ -575,14 +826,20 @@ class FunTabApp:
             return
 
         if kind == hook_actions.CYCLE:
-            overlay.cycle(int(value))
+            if overlay.fan_kind == "actions" or (overlay.fan_kind and overlay._fan_pinned):
+                overlay.fan_step(int(value))
+            else:
+                overlay.cycle(int(value))
             self._play_sound("cycle")
         elif kind == hook_actions.COMMIT:
             self.commit()
         elif kind == hook_actions.SNAP:
             self.commit(snap=str(value))
         elif kind == hook_actions.CANCEL:
-            self.cancel()
+            if not overlay.close_ring():
+                self.cancel()
+        elif kind == hook_actions.ACTIONS:
+            overlay.toggle_actions()
         elif kind == hook_actions.CLEAR:
             overlay.clear_query()
         elif kind == hook_actions.TYPE:
@@ -597,7 +854,10 @@ class FunTabApp:
             overlay.cycle_same_app(int(value))
             self._play_sound("cycle")
         elif kind == hook_actions.JUMP:
-            if overlay.jump(int(value)):
+            if overlay.fan_kind in ("actions", "workspaces"):
+                if overlay.fan_jump(int(value)):
+                    self.commit()
+            elif overlay.jump(int(value)):
                 self.commit()
         elif kind == hook_actions.CLOSE:
             self._close_selected()
@@ -624,29 +884,47 @@ class FunTabApp:
         app = self.overlay.selected_app()
         if app is None or not app.hwnd:
             return  # a closed pin, or "new window": nothing open to close
+        if not self._may_close(app):
+            return
+        hwnd = self.overlay.request_close_selected()
+        if hwnd:
+            self._finish_close(hwnd, app)
+
+    def _close(self, app) -> None:
+        """Close from the action ring, where the wheel is already gone."""
+        if self._may_close(app):
+            self._finish_close(app.hwnd, replace(app, action="", title=app.app_name))
+
+    def _may_close(self, app) -> bool:
+        """Ask the first time each session."""
         if self.cfg.close_confirm and not self._close_confirmed_session:
-            title = app.label(title_privacy=self.cfg.title_privacy)
+            title = (
+                (app.app_name or app.exe_name)
+                if app.action
+                else app.label(title_privacy=self.cfg.title_privacy)
+            )
             question = (
                 f"Close “{title}”?\n\n"
                 "Further closes this session will not ask again."
             )
             flags = w.MB_YESNO | w.MB_ICONQUESTION
             if self._dialog(question, flags) != w.IDYES:
-                return
+                return False
             self._close_confirmed_session = True
-        hwnd = self.overlay.request_close_selected()
-        if hwnd:
-            if close_window(hwnd):
-                self.tracker.forget(hwnd)
-                # A one-deep "undo" slot, not a stack: the next close just
-                # overwrites it, same as every other "last thing you did" memory.
-                self._last_closed = app
-            else:
-                self._dialog(
-                    "That window belongs to an elevated app, so Fun Tab "
-                    "cannot close it.",
-                    w.MB_OK | w.MB_ICONWARNING,
-                )
+        return True
+
+    def _finish_close(self, hwnd: int, app) -> None:
+        if close_window(hwnd):
+            self.tracker.forget(hwnd)
+            # A one-deep "undo" slot, not a stack: the next close just
+            # overwrites it, same as every other "last thing you did" memory.
+            self._last_closed = app
+        else:
+            self._dialog(
+                "That window belongs to an elevated app, so Fun Tab "
+                "cannot close it.",
+                w.MB_OK | w.MB_ICONWARNING,
+            )
 
     def _reopen_last_closed(self) -> None:
         if self._last_closed is None:
@@ -663,12 +941,15 @@ class FunTabApp:
         app = self.overlay.selected_slice()
         if app is None or not app.exe_name:
             return
+        self._hide_app(app)
+        self.overlay.drop_exe(app.exe_name.lower())
+
+    def _hide_app(self, app) -> None:
         name = app.exe_name.lower()
-        if name not in self.cfg.exclude_exes:
+        if name and name not in self.cfg.exclude_exes:
             self.cfg.exclude_exes = list(self.cfg.exclude_exes) + [name]
             self.cfg.clamp()
             self._persist_config()
-        self.overlay.drop_exe(name)
 
     def _toggle_pin_selected(self) -> None:
         """Give the aimed app a lane slot, or take its slot away.
@@ -680,6 +961,11 @@ class FunTabApp:
         app = self.overlay.selected_slice()
         if app is None or not (app.exe_name or app.aumid):
             return
+        self._toggle_pin(app)
+        if not self.overlay._query:
+            self.overlay._refresh_visible(keep_hwnd=app.hwnd)
+
+    def _toggle_pin(self, app) -> None:
         name = app.exe_name.lower()
         slots = [dict(slot) for slot in self.cfg.slots]
         matched = [
@@ -707,14 +993,11 @@ class FunTabApp:
         self.cfg.slots = slots
         self.cfg.clamp()
         self._persist_config()
-        hwnd = app.hwnd
-        if not self.overlay._query:
-            self.overlay._refresh_visible(keep_hwnd=hwnd)
 
     def _slice_menu(self) -> None:
         """Right-click on a slice: hide, pin, close, minimise."""
         app = self.overlay.selected_slice()
-        if app is None or not self.overlay.hwnd:
+        if app is None or app.action or not self.overlay.hwnd:
             return
         menu = w.user32.CreatePopupMenu()
         if not menu:
@@ -811,8 +1094,8 @@ class FunTabApp:
 
         while self._running:
             # The hook wakes us with PostThreadMessage, so idling long is free.
-            busy = self.overlay.visible or self.overlay.landing
-            timeout = frame_ms if busy else 1000
+            busy = self.overlay.visible or self.overlay.landing or self._keys_due is not None
+            timeout = frame_ms if busy else 100 if self.overlay.has_notice else 1000
             w.user32.MsgWaitForMultipleObjects(0, None, False, timeout, QS_ALLINPUT)
 
             # Saving in the settings window shows up here, without the user
@@ -826,6 +1109,8 @@ class FunTabApp:
 
             self._apply_hook_actions()
             self._maybe_announce_update()
+            self._pump_keys()
+            self.overlay.pump_notice()
 
             while w.user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
                 if msg.message == w.WM_QUIT:
@@ -852,6 +1137,7 @@ class FunTabApp:
             else:
                 if (
                     self.overlay.launching is not None
+                    and not self.overlay.has_notice
                     and time.perf_counter() - self._launch_at > LAUNCH_TIMEOUT
                 ):
                     # The foreground event is the normal way out; this only

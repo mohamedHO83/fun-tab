@@ -55,6 +55,7 @@ VK_CONTROL = 0x11
 VK_MENU = 0x12  # Alt
 VK_ESCAPE = 0x1B
 VK_SPACE = 0x20
+VK_APPS = 0x5D  # the menu key
 VK_PRIOR = 0x21
 VK_NEXT = 0x22
 VK_END = 0x23
