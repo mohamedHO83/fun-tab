@@ -105,6 +105,8 @@ class Config:
 
     # --- preview card -----------------------------------------------------
     preview_enabled: bool = True
+    # Every open window, live, in a ring around the wheel. Replaces the card.
+    orbit: bool = True
     preview_position: str = "top-left"  # top-left|top-right|bottom-left|bottom-right|bottom-center
     preview_width: int = 400
     preview_height: int = 225

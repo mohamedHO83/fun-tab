@@ -259,6 +259,14 @@ SETTINGS: tuple[Setting, ...] = (
         section="Picture",
     ),
     Setting(
+        "orbit",
+        "Fly every window around the wheel, live",
+        "check",
+        "Windows",
+        hint="Replaces the single picture. Needs a blurred or dimmed background.",
+        section="Picture",
+    ),
+    Setting(
         "preview_position",
         "Where that picture goes",
         "choice",

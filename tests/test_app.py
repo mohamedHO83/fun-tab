@@ -771,7 +771,7 @@ def _committing(monkeypatch, app_, *, matched=True):
     o._visible = True
     o._query_matched = matched
     monkeypatch.setattr(o, "selected_app", lambda: app_)
-    monkeypatch.setattr(o, "hide", lambda: setattr(o, "_visible", False))
+    monkeypatch.setattr(o, "hide", lambda **_kw: setattr(o, "_visible", False))
     monkeypatch.setattr(app_mod, "activate_window", lambda h: log.append(("front", h)))
     monkeypatch.setattr(app_mod, "snap_window", lambda h, s, work: log.append((s, h)))
     monkeypatch.setattr(app, "_launch", lambda a: log.append(("start", a.title)))

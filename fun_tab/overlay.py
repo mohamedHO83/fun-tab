@@ -31,6 +31,7 @@ from . import win32_types as w
 from .config import Config, Theme, alpha
 from .config import mix as _mix
 from .gdi import LayeredSurface, ScreenGrabber
+from .orbit import Item, Orbit
 from .wheel import RingLayout, WheelLayout, build_fan, build_wheel, pie_points
 from .windows_enum import AppWindow, capture_thumbnail, group_key, present_windows
 
@@ -347,6 +348,10 @@ class Overlay:
         self._fan_layout: Optional[WheelLayout] = None
         self._fan_selected = 0
         self._launching: Optional[AppWindow] = None
+        # Live windows around the wheel. They replace the preview card: every
+        # window is already on screen, moving.
+        self._orbit = Orbit()
+        self._card_on = True
 
         self._monitor = (0, 0, 1920, 1080)
         self._dpi = 96
@@ -527,6 +532,7 @@ class Overlay:
         return self.hwnd
 
     def destroy(self) -> None:
+        self._orbit.close()
         self._worker.stop()
         for surface in (self._dim, self._wheel, self._preview, self._origin):
             surface.destroy()
@@ -824,6 +830,9 @@ class Overlay:
     ) -> None:
         if not apps:
             return
+        if self.landing:
+            self._end_landing()
+            w.dwmapi.DwmFlush()  # off the screen before it is captured again
         self._update_monitor()
 
         self._all_apps = list(apps)
@@ -857,6 +866,8 @@ class Overlay:
         # Decided before anything of ours is on screen, so a capture that has
         # to happen here cannot catch the overlay in it.
         show_backdrop = self._present_backdrop(left, top, width, height)
+        orbit = self._orbit_wanted() and self._backdrop_plate is not None
+        self._card_on = self.cfg.preview_enabled and not orbit
 
         self._rebuild_layers()
         if expand_fan:
@@ -895,27 +906,88 @@ class Overlay:
                 # idles, so the wheel never appears over a bare desktop.
                 w.user32.UpdateWindow(self._dim_hwnd)
 
+        if orbit and not self._orbit.open(
+            self._dim_hwnd,
+            self._monitor,
+            self._orbit_clear(),
+            self._orbit_items(),
+            self._selected,
+        ):
+            self._card_on = self.cfg.preview_enabled
+            self._render_preview(self._shown_at, force=True)
+
         # Ordered deliberately: each SetWindowPos raises that window to the top
         # of the topmost band, so the marker ends up over the backdrop but
         # under the wheel, where it cannot cover a slice.
         self._present_origin()
 
         flags = w.SWP_SHOWWINDOW | w.SWP_NOACTIVATE | w.SWP_NOMOVE | w.SWP_NOSIZE
-        if self.cfg.preview_enabled:
+        if self._card_on:
             w.user32.SetWindowPos(self._preview_hwnd, w.HWND_TOPMOST, 0, 0, 0, 0, flags)
         w.user32.SetWindowPos(self.hwnd, w.HWND_TOPMOST, 0, 0, 0, 0, flags)
 
         self._start_previews()
 
-    def hide(self) -> None:
+    # -- orbit -------------------------------------------------------------
+
+    def _orbit_wanted(self) -> bool:
+        return bool(self.cfg.orbit and self.cfg.preview_enabled)
+
+    def _orbit_items(self) -> list[Item]:
+        """One window per slice; the open fan shows the one being pointed at."""
+        layout = self._layout_1x()
+        items = []
+        for index, app in enumerate(self._apps):
+            geom = layout.slice_for(index)
+            if index == self._expanded:
+                app = self.selected_app() or app
+                if not app.hwnd:
+                    app = self._apps[index]
+            if not app.hwnd or geom is None:
+                continue
+            if self.cfg.capture_minimized or not w.user32.IsIconic(app.hwnd):
+                items.append(Item(index, app.hwnd, geom.mid, app.z_index))
+        return items
+
+    def _orbit_clear(self) -> tuple[float, float, float, float]:
+        """The part of the screen the ring and its label need, monitor-relative."""
+        x = self._wheel_origin[0] - self._monitor[0]
+        y = self._wheel_origin[1] - self._monitor[1]
+        return (
+            x + self.wheel_cx - self.outer_r,
+            y + self.wheel_cy - self.outer_r,
+            x + self.wheel_cx + self.outer_r,
+            y + self.canvas_h - int(24 * self.s),
+        )
+
+    @property
+    def landing(self) -> bool:
+        """The wheel is gone but its windows are still flying home."""
+        return self._orbit.landing
+
+    def pump_landing(self) -> None:
+        if self.landing and not self._orbit.tick_landing(time.perf_counter()):
+            self._end_landing()
+
+    def _end_landing(self) -> None:
+        self._orbit.close()
+        flags = w.SWP_HIDEWINDOW | w.SWP_NOMOVE | w.SWP_NOSIZE | w.SWP_NOACTIVATE
+        w.user32.SetWindowPos(self._dim_hwnd, w.HWND_TOPMOST, 0, 0, 0, 0, flags)
+        self._set_layered(self._dim_hwnd, False)  # drops the landing's fade too
+        self._backdrop_plate = None
+
+    def hide(self, land_on: int = 0) -> None:
+        """Take the wheel down. ``land_on`` is the window being switched to."""
         if not self._visible:
             return
         self._visible = False
         self._sticky = False
         self._worker.new_generation()
         flags = w.SWP_HIDEWINDOW | w.SWP_NOMOVE | w.SWP_NOSIZE | w.SWP_NOACTIVATE
-        for hwnd in (self.hwnd, self._preview_hwnd, self._origin_hwnd, self._dim_hwnd):
+        for hwnd in (self.hwnd, self._preview_hwnd, self._origin_hwnd):
             w.user32.SetWindowPos(hwnd, w.HWND_TOPMOST, 0, 0, 0, 0, flags)
+        if not self._orbit.land(land_on):
+            self._end_landing()
         self._apps = []
         self._all_apps = []
         self._lane_count = 0
@@ -940,7 +1012,6 @@ class Overlay:
             self._plate = None
             self._plate_rect = None
             self._plate_at = 0.0
-        self._backdrop_plate = None
 
     # -- launch feedback ---------------------------------------------------
     #
@@ -1410,7 +1481,7 @@ class Overlay:
     # -- previews ----------------------------------------------------------
 
     def _start_previews(self) -> None:
-        if not self.cfg.preview_enabled:
+        if not self._card_on:
             return
         self._prune_thumbs()
         self._worker.new_generation()
@@ -1432,7 +1503,7 @@ class Overlay:
 
     def _request_preview(self, hwnd: int, *, urgent: bool) -> None:
         """Ask for a capture; a stale thumb still shows instantly meanwhile."""
-        if not self.cfg.preview_enabled or not hwnd:
+        if not self.cfg.preview_enabled or not self._card_on or not hwnd:
             return
         if self._thumb_fresh(hwnd):
             return
@@ -1687,9 +1758,12 @@ class Overlay:
         self._drain_captures()
         now = time.perf_counter()
         self._poll_cursor()
+        if self._orbit.active:
+            self._orbit.sync(self._orbit_items())
+            self._orbit.tick(now, self._selected)
         if now - self._last_frame < self._min_dt:
             return
-        if self._dirty or self._animating(now):
+        if self._dirty or self._animating():
             self._render(now)
 
     def alt_released_while_open(self) -> bool:
@@ -1700,7 +1774,13 @@ class Overlay:
             return False
         return False
 
-    def _animating(self, now: float) -> bool:
+    def _animating(self) -> bool:
+        """Whether the last frame drawn was still part-way through something.
+
+        Asked of that frame, not of the clock: after a stall the clock says the
+        fade is over while the screen still shows the wheel nearly transparent.
+        """
+        now = self._last_frame
         if now - self._shown_at < self.cfg.appear_duration:
             return True
         if self._sel_from >= 0 and now - self._sel_t0 < self.cfg.transition_duration:
@@ -1750,7 +1830,7 @@ class Overlay:
             self._written_frame = key if self._sel_from < 0 else None
             self._written_aim = aim
 
-        if self.cfg.preview_enabled:
+        if self._card_on and self.cfg.preview_enabled:
             self._render_preview(now, force=force)
 
     def _needle_span(self) -> tuple[float, float]:
@@ -2643,7 +2723,7 @@ class Overlay:
         Only runs while the wheel is down, so the overlay can never end up
         inside its own backdrop.
         """
-        if self.cfg.backdrop not in ("blur", "dim") or self._visible:
+        if self.cfg.backdrop not in ("blur", "dim") or self._visible or self.landing:
             return
         self._update_monitor()
         rect = self._monitor

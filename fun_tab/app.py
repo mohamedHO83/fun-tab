@@ -490,7 +490,7 @@ class FunTabApp:
             if app is not None and not app.hwnd and not self.overlay.query_matched:
                 app = None  # left over from an earlier search: do not start it
             left, top, _right, _bottom = self.overlay.monitor
-            self.overlay.hide()
+            self.overlay.hide(land_on=app.hwnd if app is not None else 0)
         if app is None:
             return
         self._play_sound("commit")
@@ -811,7 +811,8 @@ class FunTabApp:
 
         while self._running:
             # The hook wakes us with PostThreadMessage, so idling long is free.
-            timeout = frame_ms if self.overlay.visible else 1000
+            busy = self.overlay.visible or self.overlay.landing
+            timeout = frame_ms if busy else 1000
             w.user32.MsgWaitForMultipleObjects(0, None, False, timeout, QS_ALLINPUT)
 
             # Saving in the settings window shows up here, without the user
@@ -846,6 +847,8 @@ class FunTabApp:
                     self.commit()
                 else:
                     self.overlay.pump_idle()
+            elif self.overlay.landing:
+                self.overlay.pump_landing()
             else:
                 if (
                     self.overlay.launching is not None
