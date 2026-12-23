@@ -465,8 +465,10 @@ class Overlay:
         self._fan_target: Optional[AppWindow] = None  # what the actions are about
         self._aim_literal = False
         self._fan_pinned = False  # opened by a click or key: pulling back keeps it
+        self._fan_back: Optional[int] = None  # the window entry the ring opened from
         self._fan_from: Optional[tuple[int, int]] = None  # pointer when it opened
         self._aim_reach = 0.0
+        self._aim_live = False  # the pointer, not the keyboard, is choosing
         self._aim_still_since = 0.0
         self._notice_until = 0.0
         self._plan_key: object = None
@@ -1361,6 +1363,7 @@ class Overlay:
         self._fan_kind = "windows"
         self._fan_pinned = False
         self._fan_target = None
+        self._fan_back = None
         self._fan_from = None
         self._fan_layout = None
         self._fan_selected = 0
@@ -1385,9 +1388,10 @@ class Overlay:
             return False
         if target.action or not self._layers:
             return False
-        entries = self.actions_for(target)
+        entries = self.actions_for(self._acted_on(target))
         if not entries:
             return False
+        self._fan_back = self._fan_selected if self.fan_kind == "windows" else None
         self._expanded = self._selected
         self._fan_apps = entries
         self._fan_kind = "actions"
@@ -1399,10 +1403,31 @@ class Overlay:
         self._fan_dirty(self._selected)
         return True
 
+    def _acted_on(self, target: AppWindow) -> AppWindow:
+        """The window a ring is about, knowing what its slice knows.
+
+        A window in a fan is a plain one: that its app is pinned, and how to
+        start it, is only recorded on the slice. "New window" has nothing to act
+        on yet, so there the ring is about the app's window that is open.
+        """
+        face = self.selected_slice()
+        if face is None:
+            return target
+        if not target.hwnd and face.hwnd:
+            return face
+        return replace(target, slot=face.slot, launch=target.launch or face.launch)
+
+    def _leave_actions(self) -> None:
+        """Close the ring, back to the window that was being pointed at."""
+        index, back = self._expanded, self._fan_back
+        self._collapse_fan()
+        if index is not None and back is not None:
+            self._enter_fan(index, select=back)
+
     def toggle_actions(self) -> bool:
         """Right-click or Ctrl+Space. False if there is no ring to show."""
         if self.fan_kind == "actions":
-            self._collapse_fan()
+            self._leave_actions()
             return True
         return self.open_actions()
 
@@ -1419,7 +1444,7 @@ class Overlay:
         """Esc: back out of an action ring first, and only then of the wheel."""
         if self.fan_kind != "actions":
             return False
-        self._collapse_fan()
+        self._leave_actions()
         return True
 
     def fan_jump(self, number: int) -> bool:
@@ -1453,10 +1478,18 @@ class Overlay:
             self._request_preview(target.hwnd, urgent=True)
 
     def _maybe_dwell(self, now: float) -> None:
-        """Pushed past an app and holding still: offer what it can do."""
+        """Pushed past an app and holding still: offer what it can do.
+
+        Over a fan of several windows a pause may just be someone reading them,
+        so there it takes twice as long.
+        """
         wait = self.cfg.action_dwell
-        if not wait or self._expanded is not None or self._aim_angle is None or not self._layers:
+        if not wait or not self._aim_live or not self._layers:
             return
+        if self.fan_kind not in ("", "windows"):
+            return
+        if self._expanded is not None and sum(1 for a in self._fan_apps if a.hwnd) > 1:
+            wait *= 2
         if self._aim_reach < self._layers.layout.outer_r * self.cfg.subring_enter:
             return
         if now - self._aim_still_since >= wait:
@@ -1855,6 +1888,7 @@ class Overlay:
         self._last_cursor = None
         self._set_aim_angle(None)
         self._set_origin(self._origin_at, live=False)
+        self._aim_live = False
 
     def _poll_cursor(self) -> None:
         """Read the cursor once a frame.
@@ -1901,6 +1935,7 @@ class Overlay:
 
         hit = self._aim_radial(layout, aim_x, aim_y, reach)
 
+        self._aim_live = hit is not None
         # `aim` returns None inside the hub dead zone, which is exactly when
         # there is no direction worth drawing.
         self._set_aim_angle(None if hit is None else math.atan2(-vy, vx))
@@ -2931,6 +2966,8 @@ class Overlay:
         if fan_entry is not None:
             if fan_entry.hwnd == 0:
                 return f"{hotkey} · launches a new window · Esc cancel"
+            if self.cfg.action_ring and self.actions_for is not None:
+                return "right-click for actions · pull back for apps"
             return f"{hotkey} · {step} next window · pull back for apps"
         if app.is_dead:
             return f"{hotkey} · not running, will launch · Esc cancel"
@@ -3030,7 +3067,11 @@ class Overlay:
         if fan_entry is not None and fan_entry.action:
             headline = fan_entry.title
         elif fan_entry is None and self._expanded == index and self._fan_target is not None:
-            headline = self._fan_target.label(title_privacy=self.cfg.title_privacy)
+            headline = (
+                f"New {title} window"
+                if app.hwnd and not self._fan_target.hwnd
+                else self._fan_target.label(title_privacy=self.cfg.title_privacy)
+            )
         elif fan_entry is not None and fan_entry.hwnd:
             headline = fan_entry.label(title_privacy=self.cfg.title_privacy)
         elif fan_entry is not None:

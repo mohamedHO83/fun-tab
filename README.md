@@ -63,7 +63,7 @@ Everything below works while Alt is held. Release Alt to switch.
 | **Enter**, **Space**, **left click** | Switch to the selection (a click anywhere counts) |
 | **Enter on a pinned app that isn't running** | Starts it |
 | **Right click**, **Ctrl+Space**, **menu key** | Open the action ring for the selected window: mute, new tab, recent files, keep on top, next screen, pin, hide, close and more. Point at one and let go, or press its number |
-| **Push past an app and hold still** | Opens the same ring. Nothing is picked until you move onto an action, so letting go still just switches |
+| **Push past an app and hold still** | Opens the same ring, for the window you are pointing at. Over several windows it takes twice as long, so there is time to choose one. Nothing is picked until you move onto an action, so letting go still just switches |
 | **Workspaces slice** (bottom) | Push past it to bring back a saved layout, go back to the one before, or save this one |
 | **Delete**, **Ctrl+W**, **Ctrl+Q**, **middle click** | Close the selected window, keep the wheel open |
 | **Ctrl+Z** | Reopen whichever app you just closed |

@@ -96,7 +96,8 @@ def build(
         )
     for path in list(recent)[:MAX_RECENT]:
         ring.append(Action("file", os.path.basename(path.rstrip("\\/")) or path, "\ue8a5", path))
-    ring += APP_ACTIONS.get(app.exe_name.lower(), ())
+    if app.hwnd:  # a shortcut or media key needs a window to go to
+        ring += APP_ACTIONS.get(app.exe_name.lower(), ())
     startable = app.exe_name.lower() not in HOSTS or app.aumid
     if app.launch or (startable and launch_target(app)):
         ring.append(Action("launch", "New window" if app.hwnd else "Start", "\ue8a7"))

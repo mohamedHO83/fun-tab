@@ -208,3 +208,109 @@ def test_file_names_stay_hidden_with_window_titles():
     cfg = Config(privacy_mode=True)
     cfg.clamp()
     assert not cfg.action_recent
+
+
+# -- pinned apps and apps with several windows ----------------------------------
+
+
+def many(monkeypatch=None, *, running=True):
+    """Chrome pinned with three windows, two Explorers, a pinned Notepad, a closed pin."""
+    cfg = Config(workspaces=False, orbit=False, preview_enabled=False, group_by_app=True)
+    cfg.set_slot_order(["chrome.exe", "notepad.exe", "spotify.exe"])
+    cfg.clamp()
+    o = Overlay(cfg)
+    o.asked = []
+
+    def ring(app):
+        o.asked.append(app)
+        return [
+            replace(app, title=a.title, action=a.id, glyph=a.glyph, value=a.value)
+            for a in actions.build(app)
+        ]
+
+    o.actions_for = ring
+    o._visible = True
+    exes = ["tool.exe", "chrome.exe", "chrome.exe", "chrome.exe", "explorer.exe", "explorer.exe"]
+    o._all_apps = [window(i + 1, exe, z_index=i) for i, exe in enumerate([*exes, "notepad.exe"])]
+    o._apps = o._present_apps()
+    o._rebuild_layers()
+    o._wheel_origin = (0, 0)
+    o._mouse_anchor = (o.wheel_cx, o.wheel_cy)
+    return o
+
+
+def at(o, exe):
+    return next(i for i, a in enumerate(o.apps) if a.exe_name.lower() == exe)
+
+
+def offered(o):
+    return [a.action for a in o.fan_apps]
+
+
+@pytest.mark.parametrize("exe", ["chrome.exe", "explorer.exe", "notepad.exe", "spotify.exe"])
+def test_holding_still_works_on_pinned_and_grouped_apps(exe):
+    o = many()
+    o._cursor_at(point(o, at(o, exe), 1.38))
+    before = o.selected_app()
+    o._maybe_dwell(time.perf_counter() + 5)
+    assert o.fan_kind == "actions"
+    after = o.selected_app()
+    assert (after.hwnd, after.title, after.action) == (before.hwnd, before.title, "")
+
+
+def test_choosing_between_windows_gets_longer_before_the_ring_takes_over():
+    o = many()
+    wait = o.cfg.action_dwell
+    o._cursor_at(point(o, at(o, "explorer.exe"), 1.38))
+    o._maybe_dwell(o._aim_still_since + wait * 1.2)
+    assert o.fan_kind == "windows"
+    o._maybe_dwell(o._aim_still_since + wait * 2.2)
+    assert o.fan_kind == "actions"
+
+
+@pytest.mark.parametrize("exe", ["chrome.exe", "notepad.exe"])
+def test_the_new_window_entry_still_leads_to_the_open_apps_actions(exe):
+    o = many()
+    o.select(at(o, exe))
+    o._enter_fan(at(o, exe))
+    o._fan_selected = len(o.fan_apps) - 1
+    assert o.selected_app().hwnd == 0
+    assert o.toggle_actions()
+    assert {"close", "minimise", "top"} <= set(offered(o))
+    assert all(a.hwnd for a in o.fan_apps)
+
+
+def test_a_window_of_a_pinned_app_offers_to_unpin():
+    o = many()
+    o.select(at(o, "chrome.exe"))
+    o._enter_fan(at(o, "chrome.exe"))
+    o._fan_selected = 1
+    chosen = o.selected_app().hwnd
+    assert o.toggle_actions()
+    pin = next(a for a in o.fan_apps if a.action == "pin")
+    assert pin.title.startswith("Unpin") and pin.hwnd == chosen
+
+
+def test_backing_out_returns_to_the_window_that_was_pointed_at():
+    o = many()
+    o.select(at(o, "chrome.exe"))
+    o._enter_fan(at(o, "chrome.exe"))
+    o._fan_selected = 2
+    chosen = o.selected_app().hwnd
+    for leave in (o.close_ring, o.toggle_actions):
+        assert o.toggle_actions() and o.fan_kind == "actions"
+        assert leave()
+        assert o.fan_kind == "windows" and o.selected_app().hwnd == chosen
+
+
+def test_a_closed_app_is_not_offered_what_needs_it_open():
+    closed = window(0, "spotify.exe", running=False, slot=0)
+    assert not {"media", "keys"} & set(ids(closed))
+
+
+def test_holding_still_works_with_the_needle_hidden():
+    o = many()
+    o.cfg.aim_needle = False
+    o._cursor_at(point(o, at(o, "tool.exe"), 1.38))
+    o._maybe_dwell(time.perf_counter() + 5)
+    assert o.fan_kind == "actions"
