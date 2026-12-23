@@ -53,6 +53,59 @@ def test_autostart_from_source_writes_a_shim(monkeypatch, tmp_path):
     assert cmd == f'"{exe}" "{shim}"'
 
 
+def _fake_run_key(monkeypatch, value):
+    """Stand-in for the Run key, so tests never touch the real one."""
+    store = {} if value is None else {autostart.VALUE_NAME: value}
+
+    class Key:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    def query(_key, name):
+        if name not in store:
+            raise FileNotFoundError(name)
+        return store[name], 1
+
+    monkeypatch.setattr(autostart.winreg, "OpenKey", lambda *_a: Key())
+    monkeypatch.setattr(autostart.winreg, "CreateKey", lambda *_a: Key())
+    monkeypatch.setattr(autostart.winreg, "QueryValueEx", query)
+    monkeypatch.setattr(
+        autostart.winreg,
+        "SetValueEx",
+        lambda _key, name, _reserved, _kind, data: store.__setitem__(name, data),
+    )
+    return store
+
+
+def test_autostart_follows_the_copy_that_was_launched(monkeypatch, tmp_path):
+    exe = tmp_path / "new" / "FunTab.exe"
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(exe))
+    store = _fake_run_key(monkeypatch, '"old/FunTab.exe"')
+    assert autostart.follow_this_copy() is True
+    assert store[autostart.VALUE_NAME] == f'"{exe}"'
+
+
+def test_launching_a_copy_does_not_turn_autostart_on(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "FunTab.exe"))
+    store = _fake_run_key(monkeypatch, None)
+    assert autostart.follow_this_copy() is False
+    assert store == {}
+
+
+def test_an_unwritable_shim_does_not_stop_the_launch(monkeypatch):
+    def refuse():
+        raise PermissionError("read-only")
+
+    _fake_run_key(monkeypatch, '"old"')
+    monkeypatch.setattr(autostart, "command", refuse)
+    assert autostart.follow_this_copy() is False
+
+
 def test_asset_path_follows_meipass_when_frozen(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)

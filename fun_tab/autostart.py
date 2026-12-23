@@ -52,6 +52,15 @@ def enable() -> bool:
         return False
 
 
+def follow_this_copy() -> bool:
+    """Make logon start the copy that is running now, if autostart is on.
+
+    Otherwise the Run key keeps naming whichever copy first enabled it, and an
+    old version comes back at every logon. Never turns autostart on by itself.
+    """
+    return is_enabled() and enable()
+
+
 def disable() -> bool:
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:

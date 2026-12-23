@@ -20,7 +20,7 @@ That writes `dist\FunTab.zip`, and `dist\FunTabSetup.exe` if [Inno Setup 6](http
 
 A tagged GitHub release (`v0.4.0` and so on) builds both files automatically.
 
-A tray icon appears (look behind the **^** arrow on the taskbar if Windows hid it). Click it for **Settings**, or quit from there when you're done. Running Fun Tab again also asks whether to quit, which is the way out if the icon is missing. `install_desktop_shortcut.bat` puts a shortcut on the desktop (the packed exe if you have built it, otherwise the source launcher).
+A tray icon appears (look behind the **^** arrow on the taskbar if Windows hid it). Click it for **Settings**, or quit from there when you're done. Opening Fun Tab while any version is already running asks whether to replace it with the one you just opened: **Yes** switches over, **No** only quits the running copy (the way out if the icon is missing), **Cancel** leaves it alone. `install_desktop_shortcut.bat` puts a shortcut on the desktop (the packed exe if you have built it, otherwise the source launcher).
 
 ### Run from source
 
@@ -211,7 +211,7 @@ Windows 11 often hides a new icon behind the **^** arrow next to the clock. Fun 
 
 - **Settings…** - the settings window, with the live preview (also a left click)
 - **Update to X…**, **What's new…**, **Open the release page** - only appear once `check_for_updates` finds a newer release. *Update to X…* downloads the installer, runs it silently, and restarts Fun Tab for you; the other two just show the notes or open the page in a browser
-- **Start with Windows** - adds Fun Tab to the per-user Run key (`FunTab.exe` from a packed build, or a `pythonw` shim from source)
+- **Start with Windows** - adds Fun Tab to the per-user Run key (`FunTab.exe` from a packed build, or a `pythonw` shim from source). While it is on, the entry follows the last copy you started, so launching a newer version makes that one start at logon
 - **Pause Fun Tab** - uninstalls the keyboard and mouse hooks until you resume; the tray icon stays, labelled *paused*
 - **Edit the settings file** - opens `config.json` for the keys the window doesn't show
 - **Reload settings** - forces a reload; saving already does this on its own

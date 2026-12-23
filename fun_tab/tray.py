@@ -12,13 +12,15 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+import time
 import uuid
 from pathlib import Path
 
-from . import autostart
+from . import __version__, autostart
 from . import win32_types as w
 from .config import config_path
 from .paths import asset_path
+from .updates import parse_version
 
 HOST_CLASS = "FunTabHostClass"
 HOST_TITLE = "Fun Tab Host"
@@ -26,6 +28,9 @@ WHEEL_CLASS = "FunTabWheelClass"
 WHEEL_TITLE = "Fun Tab"
 WM_TRAYICON = w.WM_APP + 1
 WM_HOST_QUIT = w.WM_APP + 2
+VERSION_PROP = "FunTabVersion"
+FIND_TIMEOUT = 2.0  # seconds
+QUIT_TIMEOUT_MS = 5000
 # Stable across runs so Explorer can keep "show on taskbar" for this app.
 ICON_GUID = uuid.UUID("6e0f2c4a-8b17-4d9e-9a3c-1b2d3e4f5a60")
 
@@ -69,24 +74,102 @@ def ask_running_instance_to_quit() -> bool:
     return False
 
 
-def offer_to_quit_running() -> int:
-    """Second launch: ask, then quit the first copy. Returns a process exit code."""
-    question = (
-        "Fun Tab is already running.\n\n"
-        "The tray icon is sometimes hidden behind the ^ arrow on the taskbar.\n\n"
-        "Quit Fun Tab now?"
+def _pack_version(version: str) -> int:
+    """'0.6.1' as one integer, because a window property holds only that."""
+    major, minor, patch = (*parse_version(version), 0, 0, 0)[:3]
+    return (major << 20) | (minor << 10) | patch
+
+
+def _running_version(hwnd: int) -> str:
+    """Version the running copy published, or "" (copies before 0.6.1 do not)."""
+    packed = int(w.user32.GetPropW(hwnd, VERSION_PROP) or 0)
+    if not packed:
+        return ""
+    return f"{packed >> 20}.{(packed >> 10) & 1023}.{packed & 1023}"
+
+
+def _window_pid(hwnd: int) -> int:
+    pid = w.wintypes.DWORD(0)
+    w.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return int(pid.value)
+
+
+def _wait_for_running_instance() -> int:
+    """The mutex is taken before the windows exist, so a fresh copy needs a moment."""
+    deadline = time.monotonic() + FIND_TIMEOUT
+    while True:
+        hwnd = find_running_instance()
+        if hwnd or time.monotonic() >= deadline:
+            return hwnd
+        time.sleep(0.05)
+
+
+def stop_running_instance() -> bool:
+    """Close the running copy, whatever its version. True once it has exited.
+
+    It is asked first. A copy that does not answer in time is ended, because
+    two copies cannot both own Alt+Tab.
+    """
+    hwnd = _wait_for_running_instance()
+    pid = _window_pid(hwnd) if hwnd else 0
+    if not pid:
+        return False
+    # Opened before asking, so the pid cannot be reused under us.
+    handle = w.kernel32.OpenProcess(w.SYNCHRONIZE | w.PROCESS_TERMINATE, False, pid)
+    if not handle:
+        return False  # already gone, or running as administrator
+    try:
+        ask_running_instance_to_quit()
+        if w.kernel32.WaitForSingleObject(handle, QUIT_TIMEOUT_MS) == w.WAIT_OBJECT_0:
+            return True
+        w.kernel32.TerminateProcess(handle, 1)
+        return w.kernel32.WaitForSingleObject(handle, 2000) == w.WAIT_OBJECT_0
+    finally:
+        w.kernel32.CloseHandle(handle)
+
+
+def _replace_question(hwnd: int) -> str:
+    running = _running_version(hwnd) if hwnd else ""
+    if running == __version__:
+        headline = f"Fun Tab {running} is already running."
+        action = "Restart it using the copy you just opened?"
+    else:
+        name = f"Fun Tab {running}" if running else "Another version of Fun Tab"
+        headline = f"{name} is already running."
+        action = f"Replace it with the version you just opened ({__version__})?"
+    path = w.process_image_path(_window_pid(hwnd)) if hwnd else ""
+    # From source the image is only the Python interpreter, which says nothing.
+    if path and not Path(path).name.lower().startswith("python"):
+        headline += f"\n{path}"
+    return (
+        f"{headline}\n\n{action}\n\n"
+        f"Yes: close it and start {__version__}\n"
+        "No: close it and start nothing\n"
+        "Cancel: leave it running"
     )
-    flags = w.MB_YESNO | w.MB_ICONQUESTION
-    if w.message_box(question, flags=flags) != w.IDYES:
-        return 0
-    if ask_running_instance_to_quit():
-        w.message_box("Fun Tab has been closed.")
-        return 0
-    w.message_box(
-        "Could not reach the running copy.\n\n"
-        f"Open Task Manager, end {Path(sys.executable).name}, then start Fun Tab again."
+
+
+def offer_to_replace_running() -> bool:
+    """Second launch: True if the first copy is gone and this one should start.
+
+    "No" still only quits, which is the way out when the tray icon is missing.
+    """
+    answer = w.message_box(
+        _replace_question(_wait_for_running_instance()),
+        flags=w.MB_YESNOCANCEL | w.MB_ICONQUESTION,
     )
-    return 1
+    if answer not in (w.IDYES, w.IDNO):
+        return False
+    # It may have been quit from the tray while the question was up.
+    if not stop_running_instance() and find_running_instance():
+        w.message_box(
+            "Could not close the running copy.\n\n"
+            "It may be running as administrator. End Fun Tab in Task Manager "
+            "(pythonw.exe when it runs from source), then start it again.",
+            flags=w.MB_OK | w.MB_ICONWARNING,
+        )
+        return False
+    return answer == w.IDYES
 
 
 def demote_notify_icon(executable: str) -> bool:
@@ -170,6 +253,7 @@ class TrayIcon:
         if not hwnd:
             return False
         self.hwnd = int(hwnd)
+        w.user32.SetPropW(self.hwnd, VERSION_PROP, _pack_version(__version__))
         self._hicon = self._load_icon()
         self._taskbar_created = int(w.user32.RegisterWindowMessageW("TaskbarCreated"))
         if not self._add_icon(announce=True):

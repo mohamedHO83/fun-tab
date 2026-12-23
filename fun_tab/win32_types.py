@@ -878,6 +878,19 @@ def process_image_path(pid: int) -> str:
         kernel32.CloseHandle(handle)
 
 
+PROCESS_TERMINATE = 0x0001
+SYNCHRONIZE = 0x00100000
+WAIT_OBJECT_0 = 0
+kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+kernel32.WaitForSingleObject.restype = wintypes.DWORD
+kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+kernel32.TerminateProcess.restype = wintypes.BOOL
+user32.SetPropW.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.HANDLE]
+user32.SetPropW.restype = wintypes.BOOL
+user32.GetPropW.argtypes = [wintypes.HWND, wintypes.LPCWSTR]
+user32.GetPropW.restype = wintypes.HANDLE
+
+
 class _TOKEN_ELEVATION(ctypes.Structure):
     _fields_ = [("TokenIsElevated", wintypes.DWORD)]
 
@@ -1023,6 +1036,7 @@ TPM_RIGHTBUTTON = 0x0002
 TPM_RETURNCMD = 0x0100
 MB_OK = 0x00000000
 MB_OKCANCEL = 0x00000001
+MB_YESNOCANCEL = 0x00000003
 MB_YESNO = 0x00000004
 MB_ICONINFORMATION = 0x00000040
 MB_ICONQUESTION = 0x00000020

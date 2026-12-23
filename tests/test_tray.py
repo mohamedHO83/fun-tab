@@ -226,3 +226,105 @@ def test_update_now_menu_item_delegates_to_the_app():
     icon = tray.TrayIcon(app)
     icon._on_command(tray._ID_UPDATE_NOW)
     assert app.update_now_calls == 1
+
+
+def _second_launch(monkeypatch, answer, *, stops=True, running=55, version=""):
+    """Drive the prompt with a fake running copy; returns the texts shown."""
+    shown = []
+    state = {"hwnd": running}
+
+    def stop():
+        if stops:
+            state["hwnd"] = 0
+        return stops
+
+    monkeypatch.setattr(tray, "FIND_TIMEOUT", 0)
+    monkeypatch.setattr(tray, "find_running_instance", lambda: state["hwnd"])
+    monkeypatch.setattr(tray, "_running_version", lambda _hwnd: version)
+    monkeypatch.setattr(tray, "_window_pid", lambda _hwnd: 0)
+    monkeypatch.setattr(tray, "stop_running_instance", stop)
+    monkeypatch.setattr(
+        w, "message_box", lambda text, title="Fun Tab", flags=0: shown.append(text) or answer
+    )
+    return shown, state
+
+
+def test_yes_replaces_the_running_copy(monkeypatch):
+    shown, state = _second_launch(monkeypatch, w.IDYES, version="0.7.0")
+    assert tray.offer_to_replace_running() is True
+    assert state["hwnd"] == 0
+    assert "Fun Tab 0.7.0 is already running" in shown[0]
+    assert tray.__version__ in shown[0]
+
+
+def test_no_quits_the_running_copy_without_starting(monkeypatch):
+    _shown, state = _second_launch(monkeypatch, w.IDNO)
+    assert tray.offer_to_replace_running() is False
+    assert state["hwnd"] == 0
+
+
+def test_cancel_leaves_the_running_copy_alone(monkeypatch):
+    _shown, state = _second_launch(monkeypatch, w.IDCANCEL)
+    assert tray.offer_to_replace_running() is False
+    assert state["hwnd"] == 55
+
+
+def test_a_copy_that_cannot_be_closed_is_not_doubled_up(monkeypatch):
+    shown, _state = _second_launch(monkeypatch, w.IDYES, stops=False)
+    assert tray.offer_to_replace_running() is False
+    assert "Could not close" in shown[-1]
+
+
+def test_a_copy_that_quit_during_the_question_is_not_an_error(monkeypatch):
+    shown, _state = _second_launch(monkeypatch, w.IDYES, stops=False, running=0)
+    assert tray.offer_to_replace_running() is True
+    assert len(shown) == 1
+
+
+def test_the_same_version_is_offered_a_restart(monkeypatch):
+    shown, _state = _second_launch(monkeypatch, w.IDCANCEL, version=tray.__version__)
+    tray.offer_to_replace_running()
+    assert "Restart it" in shown[0]
+
+
+def test_the_question_names_the_running_exe_but_not_python(monkeypatch):
+    monkeypatch.setattr(tray, "_running_version", lambda _hwnd: "")
+    monkeypatch.setattr(tray, "_window_pid", lambda _hwnd: 7)
+    monkeypatch.setattr(w, "process_image_path", lambda _pid: r"C:\old\FunTab.exe")
+    assert r"C:\old\FunTab.exe" in tray._replace_question(1)
+    monkeypatch.setattr(w, "process_image_path", lambda _pid: r"C:\py\pythonw.exe")
+    assert "pythonw" not in tray._replace_question(1)
+
+
+def test_the_version_survives_the_window_property(monkeypatch):
+    for version in ("0.6.1", "1.0.0", "2.13.400"):
+        packed = tray._pack_version(version)
+        monkeypatch.setattr(w.user32, "GetPropW", lambda *_a, p=packed: p)
+        assert tray._running_version(1) == version
+    monkeypatch.setattr(w.user32, "GetPropW", lambda *_a: None)
+    assert tray._running_version(1) == ""
+
+
+def _fake_process(monkeypatch, waits):
+    calls = []
+    results = iter(waits)
+    monkeypatch.setattr(tray, "find_running_instance", lambda: 55)
+    monkeypatch.setattr(tray, "_window_pid", lambda _hwnd: 7)
+    monkeypatch.setattr(tray, "ask_running_instance_to_quit", lambda: calls.append("ask"))
+    monkeypatch.setattr(w.kernel32, "OpenProcess", lambda *_a: 99)
+    monkeypatch.setattr(w.kernel32, "CloseHandle", lambda _h: calls.append("close"))
+    monkeypatch.setattr(w.kernel32, "WaitForSingleObject", lambda *_a: next(results))
+    monkeypatch.setattr(w.kernel32, "TerminateProcess", lambda *_a: calls.append("end"))
+    return calls
+
+
+def test_a_copy_that_answers_is_not_forced(monkeypatch):
+    calls = _fake_process(monkeypatch, [w.WAIT_OBJECT_0])
+    assert tray.stop_running_instance() is True
+    assert calls == ["ask", "close"]
+
+
+def test_a_stuck_copy_is_ended(monkeypatch):
+    calls = _fake_process(monkeypatch, [258, w.WAIT_OBJECT_0])
+    assert tray.stop_running_instance() is True
+    assert calls == ["ask", "end", "close"]

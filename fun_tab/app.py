@@ -747,7 +747,7 @@ class FunTabApp:
             tray.uninstall()
             w.message_box(
                 "Fun Tab is running, but the tray icon could not be shown.\n\n"
-                "Run Fun Tab again if you want to quit it."
+                "Run Fun Tab again and choose No if you want to quit it."
             )
             return
         self._tray = tray
@@ -828,14 +828,22 @@ def main() -> int:
 
     mutex = w.kernel32.CreateMutexW(None, False, "Local\\FunTabAltTabMutex")
     if w.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
-        from .tray import offer_to_quit_running
+        from .tray import offer_to_replace_running
 
-        return offer_to_quit_running()
+        if not offer_to_replace_running():
+            if mutex:
+                w.kernel32.CloseHandle(mutex)
+            return 0
+        # Our handle kept the mutex alive, so from here this copy owns it.
 
     if not _ensure_consent():
         if mutex:
             w.kernel32.CloseHandle(mutex)
         return 0
+
+    from . import autostart
+
+    autostart.follow_this_copy()
 
     app = FunTabApp()
     try:
