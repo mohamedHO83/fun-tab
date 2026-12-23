@@ -187,6 +187,14 @@ class Config:
     action_dwell: float = 0.5
     action_recent: bool = True  # offer files opened lately
 
+    # Open the wheel while dragging a file, to take it to another window.
+    carry: bool = True
+    # Drag a slice onto another to put the two windows side by side.
+    fuse: bool = True
+
+    # Bars around the apps that are playing; scrolling on one turns it down.
+    living_sound: bool = True
+
     # --- workspaces -------------------------------------------------------
     # Saved layouts live in workspaces.json next to this file.
     workspaces: bool = True

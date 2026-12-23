@@ -40,6 +40,8 @@ from .windows_enum import (
     group_key,
     present_windows,
 )
+from .carry import DropTarget
+from .sounding import Listener, clear_boxes, draw_bars
 from .workspaces import draw_map
 
 RENDER_SCALE = 2
@@ -58,6 +60,7 @@ FAN_OUTER = 1.34
 # drawing, so their entries are wider than a window's numeral and may spread
 # further round.
 ACTION_DEGREES = 15.0
+CARRY_DWELL = 0.55  # seconds resting on a slice before what is carried goes there
 WM_MOUSEACTIVATE, MA_NOACTIVATE = 0x0021, 3
 WORKSPACE_DEGREES = 26.0
 WIDE_FAN_DEGREES = 190.0
@@ -322,6 +325,19 @@ class PreviewWorker:
 # ---------------------------------------------------------------------------
 
 
+@dataclass
+class Press:
+    """The left button, from going down on a slice until it comes up."""
+
+    app: AppWindow
+    index: int
+    at: tuple[int, int]
+    when: float
+    in_fan: bool
+    dragging: bool = False
+    onto: int = 0  # the window it is over
+
+
 class Overlay:
     def __init__(self, cfg: Optional[Config] = None) -> None:
         self.cfg = cfg or Config()
@@ -337,12 +353,16 @@ class Overlay:
         self._acrylic: Optional[tuple] = None  # the tint the backdrop has now
         self._preview_hwnd = 0
         self._origin_hwnd = 0
+        self._held_hwnd = 0  # the icon that follows a drag
+        self._sound_hwnd = 0  # the bars round apps that are playing
         self._wndprocs: list = []
 
         self._dim = LayeredSurface()
         self._wheel = LayeredSurface()
         self._preview = LayeredSurface()
         self._origin = LayeredSurface()
+        self._sound = LayeredSurface()
+        self._held = LayeredSurface()
         self._grabber = ScreenGrabber()  # UI thread: stretching the plate out
 
         # Backdrop capture. The worker gets its own grabber so a capture in
@@ -473,6 +493,18 @@ class Overlay:
         self._aim_still_since = 0.0
         self._notice_until = 0.0
         self._plan_key: object = None
+        self.listener = Listener()
+        # A slice being dragged onto another, to put the two side by side.
+        self.fuse_for: Optional[Callable[[AppWindow, AppWindow], Optional[AppWindow]]] = None
+        self._press: Optional[Press] = None
+        self._fused: Optional[AppWindow] = None  # what letting go would do
+        # Something is being dragged from another program over the wheel.
+        self._carrying = False
+        self._drops = DropTarget(self._carried_over, self._carry_dropped)
+        self._sound_at = 0.0
+        self._sound_boxes: list[tuple[int, int, int, int]] = []
+        self._sound_heard: frozenset[str] = frozenset()
+        self._volume_shown: Optional[tuple[str, float]] = None
         self._workspace_icon: Optional[Image.Image] = None
 
         self._apply_metrics(96)
@@ -556,9 +588,9 @@ class Overlay:
             w.WS_EX_LAYERED | w.WS_EX_TOPMOST | w.WS_EX_TOOLWINDOW | w.WS_EX_NOACTIVATE
         )
 
-        def make(class_name: str, title: str) -> int:
+        def make(class_name: str, title: str, extra: int = 0) -> int:
             hwnd = w.user32.CreateWindowExW(
-                common_ex,
+                common_ex | extra,
                 class_name,
                 title,
                 w.WS_POPUP,
@@ -578,6 +610,10 @@ class Overlay:
         self.hwnd = make("FunTabWheelClass", "Fun Tab")
         self._preview_hwnd = make("FunTabPreviewClass", "Fun Tab Preview")
         self._origin_hwnd = make("FunTabOriginClass", "Fun Tab Origin")
+        self._held_hwnd = make("FunTabOriginClass", "Fun Tab Held", w.WS_EX_TRANSPARENT)
+        self._held.hwnd = self._held_hwnd
+        self._sound_hwnd = make("FunTabOriginClass", "Fun Tab Sound", w.WS_EX_TRANSPARENT)
+        self._sound.hwnd = self._sound_hwnd
         if not (self._dim_hwnd and self.hwnd and self._preview_hwnd and self._origin_hwnd):
             raise OSError("Failed to create overlay windows")
 
@@ -586,13 +622,16 @@ class Overlay:
         self._preview.hwnd = self._preview_hwnd
         self._origin.hwnd = self._origin_hwnd
         self._worker.start()
+        self._drops.register((self._dim_hwnd, self._sky_hwnd, self.hwnd))
         return self.hwnd
 
     def destroy(self) -> None:
         self._orbit.close()
         self._mirror.close()
         self._worker.stop()
-        for surface in (self._dim, self._wheel, self._preview, self._origin):
+        self.listener.stop()
+        self._drops.revoke()
+        for surface in (self._dim, self._wheel, self._preview, self._origin, self._sound, self._held):
             surface.destroy()
         thread = self._capture_thread
         if thread is not None:
@@ -604,7 +643,7 @@ class Overlay:
 
     def own_hwnds(self) -> tuple[int, ...]:
         ours = (self._dim_hwnd, self.hwnd, self._preview_hwnd, self._origin_hwnd)
-        return (*ours, self._sky_hwnd) if self._sky_hwnd else ours
+        return tuple(h for h in (*ours, self._sky_hwnd, self._sound_hwnd, self._held_hwnd) if h)
 
     def apply_config(self, cfg: Config) -> None:
         self.cfg = cfg
@@ -722,14 +761,18 @@ class Overlay:
                 if not self.toggle_actions():
                     self._on_cancel()
                 return 0
+            if msg == w.WM_LBUTTONDOWN and self._visible:
+                self._pressed(hwnd)
+                return 0
+            if msg == w.WM_LBUTTONUP and self._visible and self._lifted():
+                return 0
             if msg == w.WM_LBUTTONUP and self._visible and self._on_commit:
                 # The cursor is usually nowhere near the ring it is aiming at,
                 # so a click anywhere has to mean "take this one".
                 self._on_commit()
                 return 0
             if msg == w.WM_MOUSEWHEEL and self._visible:
-                delta = ctypes.c_short((wparam >> 16) & 0xFFFF).value
-                self.cycle(-1 if delta > 0 else 1)
+                self._scrolled(ctypes.c_short((wparam >> 16) & 0xFFFF).value)
                 return 0
             if msg in self._MOUSE_MSGS:
                 return 0  # absorb: clicks must never reach the apps underneath
@@ -747,7 +790,12 @@ class Overlay:
                 return 1
             if msg == WM_MOUSEACTIVATE:
                 return MA_NOACTIVATE
+            if msg == w.WM_LBUTTONDOWN:
+                self._pressed(hwnd)
+                return 0
             if msg == w.WM_LBUTTONUP:
+                if self._lifted():
+                    return 0
                 x, y = _lparam_point(lparam)
                 if self._point_on_wheel(x, y) and self._on_commit:
                     self._on_commit()
@@ -775,8 +823,7 @@ class Overlay:
                     self._on_close()
                 return 0
             if msg == w.WM_MOUSEWHEEL:
-                delta = ctypes.c_short((wparam >> 16) & 0xFFFF).value
-                self.cycle(-1 if delta > 0 else 1)
+                self._scrolled(ctypes.c_short((wparam >> 16) & 0xFFFF).value)
                 return 0
             if msg in self._MOUSE_MSGS:
                 # Movement is read by the frame loop instead: only the canvas
@@ -1013,6 +1060,12 @@ class Overlay:
         # of the topmost band, so the marker ends up over the backdrop but
         # under the wheel, where it cannot cover a slice.
         self._present_origin()
+        self._volume_shown = None
+        self._press = self._fused = None
+        self._carrying = False
+        self._sound_heard = frozenset()
+        if self.cfg.living_sound:
+            self.listener.start()
 
         flags = w.SWP_SHOWWINDOW | w.SWP_NOACTIVATE | w.SWP_NOMOVE | w.SWP_NOSIZE
         if self._card_on:
@@ -1033,14 +1086,15 @@ class Overlay:
         planned = dict(self._orbit.plan)
         for index, app in enumerate(self._apps):
             geom = layout.slice_for(index)
-            for peer in app.peer_hwnds if planned else ():
-                # A workspace places every window, not just the one on show.
-                if peer != app.hwnd and peer in planned and geom is not None:
-                    items.append(Item(1000 + len(items), peer, geom.mid, peer))
+            peers = app.peer_hwnds if planned else ()
             if index == self._expanded:
                 app = self.selected_app() or app
                 if not app.hwnd:
                     app = self._apps[index]
+            for peer in peers:
+                # A workspace places every window, not just the one on show.
+                if peer != app.hwnd and peer in planned and geom is not None:
+                    items.append(Item(1000 + len(items), peer, geom.mid, peer))
             if not app.hwnd or geom is None:
                 continue
             if self.cfg.capture_minimized or not w.user32.IsIconic(app.hwnd):
@@ -1088,7 +1142,10 @@ class Overlay:
         self._sticky = False
         self._worker.new_generation()
         flags = w.SWP_HIDEWINDOW | w.SWP_NOMOVE | w.SWP_NOSIZE | w.SWP_NOACTIVATE
-        for hwnd in (self.hwnd, self._preview_hwnd, self._origin_hwnd):
+        self.listener.stop()
+        self.cancel_drag()
+        self._sound_boxes = []
+        for hwnd in (self.hwnd, self._preview_hwnd, self._origin_hwnd, self._sound_hwnd):
             w.user32.SetWindowPos(hwnd, w.HWND_TOPMOST, 0, 0, 0, 0, flags)
         left, top = self._monitor[:2]
         local = {
@@ -1489,8 +1546,11 @@ class Overlay:
         Over a fan of several windows a pause may just be someone reading them,
         so there it takes twice as long.
         """
+        if self._carrying:
+            self._maybe_deliver(now)
+            return
         wait = self.cfg.action_dwell
-        if not wait or not self._aim_live or not self._layers:
+        if not wait or not self._aim_live or not self._layers or self._press is not None:
             return
         if self.fan_kind not in ("", "windows"):
             return
@@ -1504,7 +1564,7 @@ class Overlay:
 
     def _update_plan(self) -> None:
         """Send the flying windows where the workspace pointed at would put them."""
-        app = self.selected_app()
+        app = self._fused or self.selected_app()
         key = app.value if app is not None and app.action == "workspace" else None
         if key == self._plan_key:
             return
@@ -1966,6 +2026,16 @@ class Overlay:
             self._aim_wide_fan(layout, x, y, reach)
             return self._expanded
 
+        press = self._press
+        if press is not None and press.dragging:
+            # A fan holds on to the pointer, and a drag has to reach the others.
+            fan = self._fan_geometry() if press.in_fan and reach >= exit_at else None
+            if self._expanded != press.index or fan is None or fan.aim(x, y, min_r=0.0) is None:
+                hit = layout.aim(x, y)
+                if hit != press.index or not press.in_fan:
+                    self._collapse_fan()
+                    return hit
+
         if self.fan_kind in ("actions", "workspaces"):
             self._aim_wide_fan(layout, x, y, reach)
             hit = layout.aim(x, y)
@@ -2112,15 +2182,197 @@ class Overlay:
         self._drain_captures()
         now = time.perf_counter()
         self._poll_cursor()
+        self._follow_drag()
         self._maybe_dwell(now)
         if self._orbit.active:
             self._update_plan()
             self._orbit.sync(self._orbit_items())
             self._orbit.tick(now, self._selected)
+        self._pump_sound(now)
         if now - self._last_frame < self._min_dt:
             return
         if self._dirty or self._animating():
             self._render(now)
+
+    # -- carry -------------------------------------------------------------
+
+    def _carried_over(self) -> bool:
+        if not self._visible or not self.cfg.carry:
+            return False
+        if not self._carrying:
+            self._carrying = True
+            self._label_changed()
+        return True
+
+    def _carry_dropped(self) -> None:
+        """Let go over the wheel itself: at least go to where it was aimed."""
+        if self._visible and self.cfg.carry and self._on_commit:
+            self._on_commit()
+
+    def _maybe_deliver(self, now: float) -> None:
+        """Resting on a window brings it forward, still carrying."""
+        app = self.selected_app()
+        if not self._aim_live or app is None or not app.hwnd or app.action:
+            return
+        if now - self._aim_still_since >= CARRY_DWELL and self._on_commit:
+            self._on_commit()
+
+    def _label_changed(self) -> None:
+        if self._layers is not None:
+            self._layers.label.clear()
+            self._layers.frames.clear()
+            self._fan_frames.clear()
+            self._dirty = True
+
+    # -- fuse --------------------------------------------------------------
+
+    @property
+    def fused(self) -> Optional[AppWindow]:
+        """The pair letting go would put side by side."""
+        return self._fused
+
+    def _pressed(self, hwnd: int) -> None:
+        app = self.selected_app()
+        if app is None or not app.hwnd or app.action or self.fuse_for is None:
+            return
+        if self.fan_kind not in ("", "windows"):
+            return
+        point = w.POINT()
+        w.user32.GetCursorPos(ctypes.byref(point))
+        self._press = Press(
+            app, self._selected, (int(point.x), int(point.y)), time.perf_counter(),
+            in_fan=self._expanded is not None,
+        )  # fmt: skip
+        w.user32.SetCapture(hwnd)  # or letting go over another screen is missed
+
+    def _follow_drag(self) -> None:
+        press, at = self._press, self._last_cursor
+        if press is None or at is None:
+            return
+        if not press.dragging:
+            # Clicks are often made while still moving, and are not drags.
+            moved = math.dist(press.at, at)
+            if moved < 26 * self.s or time.perf_counter() - press.when < 0.12:
+                return
+            press.dragging = True
+            self._show_held(press.app)
+        half = self._held.size[0] // 2
+        self._held.present(at[0] - half, at[1] - half)
+        over = self.selected_app()
+        target = over.hwnd if over is not None and not over.action else 0
+        if target == press.onto:
+            return
+        press.onto = target
+        self._fused = None
+        if target and target != press.app.hwnd:
+            # Each keeps the side it is on: dragged to the right, it came from the left.
+            pair = (press.app, over) if at[0] >= press.at[0] else (over, press.app)
+            self._fused = self.fuse_for(*pair)
+        self._fan_dirty(self._selected)
+
+    def _show_held(self, app: AppWindow) -> None:
+        size = max(24, int(46 * self.s))
+        icon = self._icon_at(app, size)
+        if icon is None or not self._held_hwnd or not self._held.ensure(size, size):
+            return
+        self._held.write(icon)
+        flags = w.SWP_SHOWWINDOW | w.SWP_NOACTIVATE | w.SWP_NOMOVE | w.SWP_NOSIZE
+        w.user32.SetWindowPos(self._held_hwnd, w.HWND_TOPMOST, 0, 0, 0, 0, flags)
+
+    def _lifted(self) -> bool:
+        """The button came up. True if that ended a drag rather than a click."""
+        press = self._press
+        fused = self._fused
+        if press is not None and press.dragging and fused is None:
+            self.cancel_drag()
+            return True  # let go over nothing it could join: stay open
+        if fused is None:
+            self.cancel_drag()
+            return False
+        if self._on_commit:
+            self._on_commit()
+        return True
+
+    def cancel_drag(self) -> bool:
+        press, self._press, self._fused = self._press, None, None
+        if press is None:
+            return False
+        w.user32.ReleaseCapture()
+        if press.dragging:
+            flags = w.SWP_HIDEWINDOW | w.SWP_NOMOVE | w.SWP_NOSIZE | w.SWP_NOACTIVATE
+            w.user32.SetWindowPos(self._held_hwnd, w.HWND_TOPMOST, 0, 0, 0, 0, flags)
+            self._fan_dirty(self._selected)
+        return press.dragging
+
+    # -- living sound ------------------------------------------------------
+
+    def _pump_sound(self, now: float) -> None:
+        """Bars round the rim of whatever is playing, a few dozen times a second."""
+        if not self.cfg.living_sound or not self._sound_hwnd or not self._layers:
+            return
+        if now - self._sound_at < 1 / 32 or now - self._shown_at < self.cfg.appear_duration:
+            return
+        self._sound_at = now
+        heard = self.listener.heard
+        if heard != self._sound_heard:
+            self._sound_heard = heard
+            self._label_changed()  # the hint offers the volume now
+        levels = self.listener.levels if self._expanded is None else {}
+        playing = {e for e, history in levels.items() if max(history, default=0.0) > 0.004}
+        if not playing and not self._sound_boxes:
+            return
+        first = not self._sound_boxes
+        if not self._sound.ensure(self.canvas_w, self.canvas_h):
+            return
+        if first:
+            self._sound.view[...] = 0  # whatever the last wheel left behind
+        clear_boxes(self._sound.view, self._sound_boxes)
+        changed, self._sound_boxes = self._sound_boxes, []
+        layout = self._layers.layout
+        for index, app in enumerate(self._apps):
+            geom = layout.slice_for(index)
+            exe = app.exe_name.lower()
+            if exe in playing and geom is not None and not app.is_dead:
+                box = draw_bars(
+                    self._sound.view, geom, (layout.cx, layout.cy), self.outer_r, self.s,
+                    levels[exe], alpha(self.theme.accent, 235),
+                )  # fmt: skip
+                if box is not None:
+                    self._sound_boxes.append(box)
+        changed = changed + self._sound_boxes
+        if first or not changed:
+            self._sound.present(*self._wheel_origin)
+        else:
+            self._sound.present_box(
+                *self._wheel_origin,
+                (
+                    min(b[0] for b in changed), min(b[1] for b in changed),
+                    max(b[2] for b in changed), max(b[3] for b in changed),
+                ),
+            )  # fmt: skip
+        if first and self._sound_boxes:  # just under the wheel
+            flags = w.SWP_SHOWWINDOW | w.SWP_NOACTIVATE | w.SWP_NOMOVE | w.SWP_NOSIZE
+            w.user32.SetWindowPos(self._sound_hwnd, self.hwnd, 0, 0, 0, 0, flags)
+
+    def _scroll_sets_volume(self) -> bool:
+        """Only for an app the pointer chose, or scrolling round would stop there."""
+        app = self.selected_slice()
+        return (
+            self.cfg.living_sound
+            and self._aim_live
+            and app is not None
+            and bool(app.hwnd)
+            and self.fan_kind in ("", "windows")
+            and app.exe_name.lower() in self.listener.heard
+        )
+
+    def _scrolled(self, delta: int) -> None:
+        if not self._scroll_sets_volume():
+            self.cycle(-1 if delta > 0 else 1)
+            return
+        exe = self._apps[self._selected].exe_name.lower()
+        self._volume_shown = (exe, self.listener.nudge(exe, 1 if delta > 0 else -1))
+        self._fan_dirty(self._selected)
 
     def alt_released_while_open(self) -> bool:
         """Deprecated safety valve — the app now uses hook.hold_released()."""
@@ -2960,6 +3212,12 @@ class Overlay:
         """The bottom line: whichever affordance this slice actually has."""
         from .hotkey import alt_backtick, parse_hotkey, trigger_label
 
+        if self._carrying:
+            return "rest on a window to bring it forward, then drop"
+        if self._press is not None and self._press.dragging:
+            if self._fused is not None:
+                return "let go to put them side by side"
+            return "drop it on another window to put them side by side"
         hotkey = parse_hotkey(self.cfg.open_hotkey).label()
         step = trigger_label(
             parse_hotkey(self.cfg.same_app_hotkey, fallback=alt_backtick())
@@ -2972,6 +3230,8 @@ class Overlay:
             if fan_entry is None and app.action == "workspaces":
                 return f"{hotkey} · reach further out to choose · Esc cancel"
             return f"{hotkey} · let go to bring it back · Esc cancel"
+        if app.hwnd and app.exe_name.lower() in self._sound_heard:
+            return "scroll for its volume · right-click for actions"
         if fan_entry is not None:
             if fan_entry.hwnd == 0:
                 return f"{hotkey} · launches a new window · Esc cancel"
@@ -3011,9 +3271,16 @@ class Overlay:
         fan_entry = None
         if self._expanded == index and self._fan_apps and self._fan_selected >= 0:
             fan_entry = self._fan_apps[min(self._fan_selected, len(self._fan_apps) - 1)]
+        exe = app.exe_name.lower()
+        volume = self._volume_shown
         key = (
             self._metrics_signature(),
             title,
+            volume if volume is not None and volume[0] == exe else None,
+            self._fused.title if self._fused is not None else "",
+            self._carrying,
+            self._press is not None and self._press.dragging,
+            exe in self._sound_heard,
             app.subtitle if self.cfg.title_privacy == "full" else "",
             app.minimized,
             app.maximized,
@@ -3065,7 +3332,11 @@ class Overlay:
         y = 14 * self.s * ss
         # In the fan the title band belongs to the window being pointed at; the
         # app name moves down to the subtitle, so both stay visible.
-        if app.action or (fan_entry is not None and fan_entry.action == "workspace"):
+        if (
+            app.action
+            or self._fused is not None
+            or (fan_entry is not None and fan_entry.action == "workspace")
+        ):
             # Windows may be spread out behind this one, in any colour.
             half = min(width / 2 - 2, 190 * self.s)
             draw.rounded_rectangle(
@@ -3073,7 +3344,9 @@ class Overlay:
                 10 * self.s,
                 fill=alpha(theme.hub_fill, 225),
             )
-        if fan_entry is not None and fan_entry.action:
+        if self._fused is not None:
+            headline = self._fused.title
+        elif fan_entry is not None and fan_entry.action:
             headline = fan_entry.title
         elif fan_entry is None and self._expanded == index and self._fan_target is not None:
             headline = (
@@ -3094,7 +3367,9 @@ class Overlay:
         y += 22 * self.s * ss
         if self.cfg.show_subtitle:
             parts = []
-            if fan_entry is not None and fan_entry.action:
+            if self._fused is not None:
+                parts.append(self._fused.note)
+            elif fan_entry is not None and fan_entry.action:
                 parts.append(fan_entry.note or title)
             elif app.action:
                 parts.append(app.note or "saved window layouts")
@@ -3114,6 +3389,8 @@ class Overlay:
                     parts.append("maximised")
                 if app.group_count > 1:
                     parts.append(f"{app.group_count} windows")
+            if volume is not None and volume[0] == exe and self.fan_kind != "actions":
+                parts = [f"volume {round(volume[1] * 100)}%"]
             line = _ellipsize(draw, "  ·  ".join(parts), sub_font, max_width)
             if line:
                 _centered(draw, line, centre, y, sub_font, theme.text_dim)

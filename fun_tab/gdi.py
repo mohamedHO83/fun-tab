@@ -150,6 +150,26 @@ class Dib:
         self._size = (0, 0)
 
 
+class _UpdateInfo(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", ctypes.c_uint32),
+        ("hdcDst", ctypes.c_void_p),
+        ("pptDst", ctypes.c_void_p),
+        ("psize", ctypes.c_void_p),
+        ("hdcSrc", ctypes.c_void_p),
+        ("pptSrc", ctypes.c_void_p),
+        ("crKey", ctypes.c_uint32),
+        ("pblend", ctypes.c_void_p),
+        ("dwFlags", ctypes.c_uint32),
+        ("prcDirty", ctypes.c_void_p),
+    ]
+
+
+_update_box = ctypes.WinDLL("user32").UpdateLayeredWindowIndirect
+_update_box.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+_update_box.restype = ctypes.c_int
+
+
 class LayeredSurface(Dib):
     """DIB bound to one layered window, presented via UpdateLayeredWindow."""
 
@@ -180,6 +200,20 @@ class LayeredSurface(Dib):
                 w.ULW_ALPHA,
             )
         )
+
+    def present_box(self, x: int, y: int, box: tuple[int, int, int, int]) -> bool:
+        """`present`, telling Windows that only ``box`` has changed."""
+        if not self.hwnd or self._view is None:
+            return False
+        size, src, dst = w.SIZE(*self._size), w.POINT(0, 0), w.POINT(int(x), int(y))
+        blend = w.BLENDFUNCTION(w.AC_SRC_OVER, 0, 255, w.AC_SRC_ALPHA)
+        dirty = w.RECT(*box)
+        info = _UpdateInfo(
+            ctypes.sizeof(_UpdateInfo), None, ctypes.addressof(dst), ctypes.addressof(size),
+            self._hdc, ctypes.addressof(src), 0, ctypes.addressof(blend), w.ULW_ALPHA,
+            ctypes.addressof(dirty),
+        )  # fmt: skip
+        return bool(_update_box(self.hwnd, ctypes.byref(info)))
 
     def paint(
         self,

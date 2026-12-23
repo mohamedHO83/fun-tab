@@ -1,4 +1,4 @@
-"""Per-app mute, through the same mixer sessions the Windows volume mixer uses.
+"""Per-app volume, loudness and mute, through the same mixer sessions the Windows volume mixer uses.
 
 Call only from a thread that may wait: the audio service answers over COM.
 """
@@ -24,6 +24,7 @@ _IID_ENUMERATOR = _guid("A95664D2-9614-4F35-A746-DE8DB63617E6")
 _IID_MANAGER = _guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F")
 _IID_CONTROL = _guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D")
 _IID_VOLUME = _guid("87CE5498-68D6-44E5-9215-6DA47EF883D8")
+_IID_METER = _guid("C02216F6-8C67-4B5B-9D00-D008E73E0064")
 _PTR = ctypes.POINTER(ctypes.c_void_p)
 
 
@@ -55,6 +56,19 @@ def _count(obj: ctypes.c_void_p) -> int:
 
 def _volumes() -> Iterator[tuple[int, ctypes.c_void_p]]:
     """(process id, volume control) for every sound session on every output."""
+    held: list[ctypes.c_void_p] = []
+    try:
+        for pid, volume, _session in _sessions(held):
+            yield pid, volume
+    finally:
+        for obj in reversed(held):
+            _release(obj)
+
+
+def _sessions(
+    held: list[ctypes.c_void_p],
+) -> Iterator[tuple[int, ctypes.c_void_p, ctypes.c_void_p]]:
+    """(process id, volume, session). The caller releases what lands in ``held``."""
     if not w.ensure_com():
         return
     devices = ctypes.c_void_p()
@@ -63,7 +77,7 @@ def _volumes() -> Iterator[tuple[int, ctypes.c_void_p]]:
         ctypes.byref(_IID_ENUMERATOR), ctypes.byref(devices),
     ):  # fmt: skip
         return
-    held = [devices]
+    held.append(devices)
     guid = ctypes.POINTER(w.GUID)
     try:
         # Outputs that are playing now; an app need not be on the default one.
@@ -95,12 +109,62 @@ def _volumes() -> Iterator[tuple[int, ctypes.c_void_p]]:
                 pid = wintypes.DWORD()
                 _call(control, 14, (ctypes.POINTER(wintypes.DWORD),), ctypes.byref(pid))
                 if pid.value:
-                    yield int(pid.value), volume
+                    yield int(pid.value), volume, session
     except OSError:
         return
-    finally:
-        for obj in reversed(held):
+
+
+class Mixer:
+    """Every app's sound sessions, kept open so reading them again is cheap.
+
+    Belongs to the thread that opened it.
+    """
+
+    def __init__(self, exe_for_pid: Callable[[int], str]) -> None:
+        self._exe_for_pid = exe_for_pid
+        self._held: list[ctypes.c_void_p] = []
+        self._apps: list[tuple[str, ctypes.c_void_p, ctypes.c_void_p]] = []
+
+    def open(self) -> None:
+        self.close()
+        for pid, volume, session in _sessions(self._held):
+            name = os.path.basename(self._exe_for_pid(pid)).lower()
+            if not name:
+                continue
+            try:
+                meter = _get(session, 0, (ctypes.POINTER(w.GUID),), ctypes.byref(_IID_METER))
+            except OSError:
+                continue
+            self._held.append(meter)
+            self._apps.append((name, volume, meter))
+
+    def close(self) -> None:
+        for obj in reversed(self._held):
             _release(obj)
+        self._held, self._apps = [], []
+
+    def _read(self, slot: int, meter: bool) -> dict[str, float]:
+        """The loudest reading per app, 0 to 1."""
+        found: dict[str, float] = {}
+        for name, volume, peak in self._apps:
+            value = ctypes.c_float()
+            obj = peak if meter else volume
+            if _call(obj, slot, (ctypes.POINTER(ctypes.c_float),), ctypes.byref(value)) == 0:
+                found[name] = max(found.get(name, 0.0), float(value.value))
+        return found
+
+    def peaks(self) -> dict[str, float]:
+        return self._read(3, True)
+
+    def volumes(self) -> dict[str, float]:
+        return self._read(4, False)
+
+    def set_volume(self, exe: str, value: float) -> None:
+        for name, volume, _meter in self._apps:
+            if name == exe:
+                _call(volume, 3, (ctypes.c_float, ctypes.c_void_p), value, None)
+                if value > 0:
+                    _call(volume, 5, (wintypes.BOOL, ctypes.c_void_p), False, None)
 
 
 def muted_apps(exe_for_pid: Callable[[int], str]) -> dict[str, bool]:

@@ -125,6 +125,7 @@ class FunTabApp:
         self.overlay.workspace_entries = self._workspace_entries
         self.overlay.plan_for = self._workspace_plan
         self.overlay.actions_for = self._actions_for
+        self.overlay.fuse_for = self._fuse_for
 
         self.tracker.install(on_foreground=self._note_foreground)
 
@@ -514,8 +515,8 @@ class FunTabApp:
         with self._lock:
             if not self.overlay.visible:
                 return
-            app = self.overlay.selected_app()
-            if app is not None and not app.hwnd and not self.overlay.query_matched:
+            app = self.overlay.fused or self.overlay.selected_app()
+            if app and not app.hwnd and not app.action and not self.overlay.query_matched:
                 app = None  # left over from an earlier search: do not start it
             if app is not None and app.action:
                 if app.action == "workspaces":
@@ -629,7 +630,7 @@ class FunTabApp:
             if app is not None
         }
         others = []
-        if self.cfg.workspace_minimize_others:
+        if self.cfg.workspace_minimize_others and workspace.id != "fuse":
             others = [a.hwnd for a in apps if a.hwnd not in homes and not a.minimized]
         self._before = workspaces.Workspace("before", "Go back", now) if now else None
         self._restorer.start(
@@ -640,6 +641,30 @@ class FunTabApp:
         )
         workspaces.bring_forward(pairs)
         return {**homes, **dict.fromkeys(others)}
+
+    def _fuse_for(self, left, right):
+        """Two windows sharing the wheel's screen, as a workspace of its own."""
+        if not self.cfg.fuse:
+            return None
+        where = self._where()
+        x, y, right_edge, bottom = self.overlay.monitor
+        screen = workspaces._screen_of((x, y, right_edge, bottom), where)
+
+        def spot(app, box):
+            return workspaces.Spot(
+                exe=app.exe_name.lower(), box=box, screen=screen.name, hwnd=app.hwnd
+            )
+
+        names = [a.app_name or a.exe_name or a.display_name for a in (left, right)]
+        pair = (spot(left, (0.0, 0.0, 0.5, 1.0)), spot(right, (0.5, 0.0, 1.0, 1.0)))
+        return replace(
+            left,
+            hwnd=0,
+            title=" + ".join(names) if names[0] != names[1] else f"Two {names[0]} windows",
+            action="workspace",
+            note="side by side",
+            value=workspaces.Workspace("fuse", "Side by side", pair),
+        )
 
     def _save_workspace(self, entry, apps: list) -> None:
         spots = workspaces.capture(self._movable(apps), self._where())
@@ -835,7 +860,7 @@ class FunTabApp:
         elif kind == hook_actions.COMMIT:
             self.commit()
         elif kind == hook_actions.CANCEL:
-            if not overlay.close_ring():
+            if not overlay.cancel_drag() and not overlay.close_ring():
                 self.cancel()
         elif kind == hook_actions.ACTIONS:
             overlay.toggle_actions()

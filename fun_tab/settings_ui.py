@@ -287,6 +287,31 @@ SETTINGS: tuple[Setting, ...] = (
         "Aiming",
         section="Actions",
     ),
+    Setting(
+        "living_sound",
+        "Show which apps are playing",
+        "check",
+        "Aiming",
+        hint="Bars move with the sound around the slice. Point at one and scroll to turn"
+        " just that app up or down.",
+        section="Actions",
+    ),
+    Setting(
+        "fuse",
+        "Drag one slice onto another",
+        "check",
+        "Aiming",
+        hint="Puts the two windows side by side. Go back, on the workspaces slice, undoes it.",
+        section="Dragging",
+    ),
+    Setting(
+        "carry",
+        "Carry files through the wheel",
+        "check",
+        "Aiming",
+        hint="Start dragging a file, open the wheel, and rest on an app to bring it forward.",
+        section="Dragging",
+    ),
     Setting("search_enabled", "Type letters to filter the list", "check", "Aiming", section="With the keyboard"),
     Setting(
         "launcher_enabled",
@@ -566,6 +591,8 @@ def cheatsheet(cfg: Config) -> list[tuple[str, str]]:
         rows.append(("1–9", "Jump to a slice"))
     if cfg.action_ring:
         rows.append(("Right-click", "Actions for a window"))
+    if cfg.fuse:
+        rows.append(("Drag", "Two windows side by side"))
     if cfg.close_key_enabled:
         rows.append(("Del", "Close a window"))
     return rows
