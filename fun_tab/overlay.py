@@ -58,6 +58,7 @@ FAN_OUTER = 1.34
 # drawing, so their entries are wider than a window's numeral and may spread
 # further round.
 ACTION_DEGREES = 15.0
+WM_MOUSEACTIVATE, MA_NOACTIVATE = 0x0021, 3
 WORKSPACE_DEGREES = 26.0
 WIDE_FAN_DEGREES = 190.0
 
@@ -714,6 +715,8 @@ class Overlay:
                 return 1
             if msg == w.WM_NCHITTEST:
                 return w.HTCLIENT
+            if msg == WM_MOUSEACTIVATE:
+                return MA_NOACTIVATE  # or a click lifts the backdrop over the wheel
             if msg == w.WM_RBUTTONUP and self._visible and self._on_cancel:
                 # As with a left click, anywhere means the slice being aimed at.
                 if not self.toggle_actions():
@@ -742,6 +745,8 @@ class Overlay:
                 return 0
             if msg == w.WM_ERASEBKGND:
                 return 1
+            if msg == WM_MOUSEACTIVATE:
+                return MA_NOACTIVATE
             if msg == w.WM_LBUTTONUP:
                 x, y = _lparam_point(lparam)
                 if self._point_on_wheel(x, y) and self._on_commit:
@@ -1421,6 +1426,7 @@ class Overlay:
         """Close the ring, back to the window that was being pointed at."""
         index, back = self._expanded, self._fan_back
         self._collapse_fan()
+        self._aim_still_since = math.inf  # still resting there is not asking again
         if index is not None and back is not None:
             self._enter_fan(index, select=back)
 

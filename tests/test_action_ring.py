@@ -314,3 +314,18 @@ def test_holding_still_works_with_the_needle_hidden():
     o._cursor_at(point(o, at(o, "tool.exe"), 1.38))
     o._maybe_dwell(time.perf_counter() + 5)
     assert o.fan_kind == "actions"
+
+
+def test_closing_the_ring_with_a_click_does_not_let_it_reopen_by_itself():
+    o = many()
+    o._cursor_at(point(o, at(o, "tool.exe"), 1.38))
+    assert o.toggle_actions() and o.toggle_actions()
+    o._maybe_dwell(time.perf_counter() + 60)
+    assert o.fan_kind == ""
+
+
+def test_a_click_never_lifts_the_backdrop_over_the_wheel():
+    """Windows raises whatever is clicked unless it is told not to."""
+    o = many()
+    for make in (o._make_passive_proc, o._make_wheel_proc):
+        assert make()(0, 0x0021, 0, 0) == 3  # WM_MOUSEACTIVATE, MA_NOACTIVATE
